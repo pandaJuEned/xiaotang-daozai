@@ -70,6 +70,8 @@ fn tomato(c:&Card,x:f32,y:f32,fraction:f32,t:f32){
 }
 
 pub(crate) fn tea(c:&Card,x:f32,y:f32,fraction:f32,t:f32){
+let c = c.icon_at(x, y);
+let (x, y) = (0.0, 0.0);
     let porcelain=Color32::from_rgb(245,242,234);
     c.fill(x-5.6,y-1.5,10.0,7.5,2.7,porcelain);
     c.fill(x-4.4,y-1.0,7.6,2.0,1.0,paint::mix(theme::CARD,Color32::from_rgb(225,170,83),fraction));

@@ -20,24 +20,48 @@ pub struct Card<'a> {
     pub painter: egui::Painter,
     pub origin: Pos2,
     pub s: f32,
+    /// 纵向拉伸：页面按设计高度布局，实际要铺满统一后的面板高度。
+    /// 只作用于 y 坐标与矩形高度，字号和横向尺寸不变，避免文字被拉长。
+    pub ys: f32,
     pub live: bool,
 }
 
 impl<'a> Card<'a> {
     pub fn new(ui: &'a egui::Ui, origin: Pos2, clip: Rect) -> Self {
         let painter = ui.painter().with_clip_rect(clip);
-        Self { ui, painter, origin, s: 1.0, live: true }
+        Self { ui, painter, origin, s: 1.0, ys: 1.0, live: true }
+    }
+
+    /// 派生一张「按 design_h 画的页面铺满 panel_h」的画布。
+    pub fn stretched_to(&self, design_h: f32, panel_h: f32) -> Self {
+        let mut c = self.clone();
+        c.ys = if design_h > 0.0 { panel_h / design_h } else { 1.0 };
+        c
+    }
+
+    /// 从现有画布派生一张挂在指定 UI 上的子画布（滚动行等），沿用缩放与交互状态。
+    pub fn child<'b>(&self, ui: &'b egui::Ui, origin: Pos2, clip: Rect) -> Card<'b> {
+        Card { ui, painter: ui.painter().with_clip_rect(clip), origin, s: self.s, ys: self.ys, live: self.live }
+    }
+
+    /// 以 (x, y) 为原点、不再纵向拉伸的画布：图标用它画，形状就不会被抻长。
+    /// 调用后图标函数内部仍写相对坐标 (0, 0) 即可。
+    pub fn icon_at(&self, x: f32, y: f32) -> Self {
+        let mut c = self.clone();
+        c.origin = self.pos(x, y);
+        c.ys = 1.0;
+        c
     }
 
     pub fn pos(&self, x: f32, y: f32) -> Pos2 {
-        self.origin + Vec2::new(x, y) * self.s
+        self.origin + Vec2::new(x * self.s, y * self.ys * self.s)
     }
     pub fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
-        Rect::from_min_size(self.pos(x, y), Vec2::new(w, h) * self.s)
+        Rect::from_min_size(self.pos(x, y), Vec2::new(w * self.s, h * self.ys * self.s))
     }
     pub fn to_local(&self, p: Pos2) -> Pos2 {
         let v = (p - self.origin) / self.s;
-        Pos2::new(v.x, v.y)
+        Pos2::new(v.x, v.y / self.ys)
     }
 
     // ---------- 派生画布 ----------
@@ -179,6 +203,16 @@ impl<'a> Card<'a> {
     pub fn seg(&self, a: (f32, f32), b: (f32, f32), width: f32, color: Color32) {
         self.painter.line_segment([self.pos(a.0, a.1), self.pos(b.0, b.1)], Stroke::new(width * self.s, color));
     }
+    /// 圆周上的屏幕点：纵向拉伸只移动圆心，圆形不会被拉成椭圆。
+    pub fn on_circle(&self, cx: f32, cy: f32, r: f32, angle: f32) -> Pos2 {
+        self.pos(cx, cy) + Vec2::new(angle.cos(), angle.sin()) * r * self.s
+    }
+    pub fn seg_screen(&self, a: Pos2, b: Pos2, width: f32, color: Color32) {
+        self.painter.line_segment([a, b], Stroke::new(width * self.s, color));
+    }
+    pub fn circle_on(&self, cx: f32, cy: f32, r: f32, angle: f32, dot: f32, color: Color32) {
+        self.painter.circle_filled(self.on_circle(cx, cy, r, angle), dot * self.s, color);
+    }
     pub fn path(&self, pts: &[(f32, f32)], width: f32, color: Color32) {
         let v: Vec<Pos2> = pts.iter().map(|&(x, y)| self.pos(x, y)).collect();
         self.painter.add(egui::Shape::line(v, Stroke::new(width * self.s, color)));
@@ -190,13 +224,15 @@ impl<'a> Card<'a> {
     /// 圆弧描边（角度单位弧度，0 = 正右，顺时针为正）。
     pub fn arc(&self, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, width: f32, color: Color32) {
         let n = (((a1 - a0).abs() / TAU) * 96.0).ceil().max(2.0) as usize;
-        let pts: Vec<(f32, f32)> = (0..=n)
+        // 圆弧在屏幕空间保持正圆：纵向拉伸只移动圆心，不把环压成椭圆。
+        let center = self.pos(cx, cy);
+        let pts: Vec<Pos2> = (0..=n)
             .map(|i| {
                 let a = a0 + (a1 - a0) * i as f32 / n as f32;
-                (cx + r * a.cos(), cy + r * a.sin())
+                center + Vec2::new(a.cos(), a.sin()) * r * self.s
             })
             .collect();
-        self.path(&pts, width, color);
+        self.painter.add(egui::Shape::line(pts, Stroke::new(width * self.s, color)));
     }
     /// 径向柔光（中心 color → 边缘透明）。
     pub fn glow(&self, cx: f32, cy: f32, r: f32, color: Color32) {
@@ -237,9 +273,10 @@ impl<'a> Card<'a> {
     pub fn dashed(&self, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, color: Color32, phase: f32) {
         let mut pts = Vec::new();
         let corner = |cx: f32, cy: f32, a0: f32, pts: &mut Vec<Pos2>| {
+            let center = self.pos(cx, cy);
             for i in 0..=8 {
                 let a = a0 + FRAC_PI_2 * i as f32 / 8.0;
-                pts.push(self.pos(cx + r * a.cos(), cy + r * a.sin()));
+                pts.push(center + Vec2::new(a.cos(), a.sin()) * r * self.s);
             }
         };
         corner(x + w - r, y + r, -FRAC_PI_2, &mut pts);
@@ -396,11 +433,15 @@ pub fn capsule<'a>(
 // ======================= 图标 =======================
 
 pub fn close(c:&Card,cx:f32,cy:f32,r:f32,color:Color32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     c.seg((cx-r,cy-r),(cx+r,cy+r),1.2,color);
     c.seg((cx-r,cy+r),(cx+r,cy-r),1.2,color);
 }
 
 pub fn chevron(c: &Card, x: f32, y: f32, dir: f32, hover: f32, press: f32) {
+let c = c.icon_at(x, y);
+let (x, y) = (0.0, 0.0);
     let k = 1.0 - 0.08 * press;
     let c = c.scaled(x, y, k);
     c.circle(x, y, 9.0, mix(theme::ARROW_BG, Color32::from_rgb(78, 78, 82), hover));
@@ -411,6 +452,8 @@ pub fn chevron(c: &Card, x: f32, y: f32, dir: f32, hover: f32, press: f32) {
 
 /// 电池环：充电绿色 + 闪电；低电量红色；否则灰色并显示百分比弧。
 pub fn battery(c: &Card, cx: f32, cy: f32, pct: Option<u8>, charging: bool, k: f32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     let r = 8.2 * k;
     let w = 2.6 * k;
     let level = pct.unwrap_or(100) as f32 / 100.0;
@@ -439,6 +482,8 @@ pub fn battery(c: &Card, cx: f32, cy: f32, pct: Option<u8>, charging: bool, k: f
 
 /// 播放 ↔ 暂停形变：`t` = 0 播放三角，1 暂停双竖条。
 pub fn play_pause(c: &Card, cx: f32, cy: f32, size: f32, t: f32, color: Color32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     let (w, h) = (size * 0.86, size);
     let bw = w * 0.34;
     let l = |a: (f32, f32), b: (f32, f32)| (cx + a.0 + (b.0 - a.0) * t, cy + a.1 + (b.1 - a.1) * t);
@@ -466,6 +511,8 @@ pub fn play_pause(c: &Card, cx: f32, cy: f32, size: f32, t: f32, color: Color32)
 }
 
 pub fn skip(c: &Card, cx: f32, cy: f32, dir: f32, color: Color32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     for k in [-1.0f32, 1.0] {
         let x = cx + k * 4.3;
         c.poly(&[(x - dir * 4.6, cy - 6.0), (x + dir * 4.6, cy), (x - dir * 4.6, cy + 6.0)], color);
@@ -473,6 +520,8 @@ pub fn skip(c: &Card, cx: f32, cy: f32, dir: f32, color: Color32) {
 }
 
 pub fn playback_bars(c:&Card,cx:f32,cy:f32,time:f64,playing:bool,color:Color32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     for i in 0..5 {
         let phase=if playing {time as f32*(5.0+i as f32*0.7)}else{0.0}+i as f32*1.6;
         let height=if playing {3.5+(phase.sin()*0.5+0.5)*8.0}else{3.5};
@@ -481,6 +530,8 @@ pub fn playback_bars(c:&Card,cx:f32,cy:f32,time:f64,playing:bool,color:Color32) 
 }
 
 pub fn speaker(c:&Card,cx:f32,cy:f32,muted:bool,color:Color32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     c.fill(cx-7.0,cy-2.8,4.0,5.6,0.8,color);
     c.poly(&[(cx-4.0,cy-2.8),(cx+0.5,cy-6.0),(cx+0.5,cy+6.0),(cx-4.0,cy+2.8)],color);
     if muted {
@@ -493,6 +544,8 @@ pub fn speaker(c:&Card,cx:f32,cy:f32,muted:bool,color:Color32) {
 }
 
 pub fn note(c: &Card, cx: f32, cy: f32, size: f32, color: Color32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     let s = size;
     c.circle(cx - s * 0.24, cy + s * 0.28, s * 0.14, color);
     c.circle(cx + s * 0.26, cy + s * 0.18, s * 0.14, color);
@@ -502,6 +555,8 @@ pub fn note(c: &Card, cx: f32, cy: f32, size: f32, color: Color32) {
 }
 
 pub fn stopwatch(c: &Card, cx: f32, cy: f32, r: f32, hand: f32, color: Color32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     c.ring(cx, cy + 2.0, r, 3.0, color);
     c.fill(cx - 6.8, cy - r - 6.0, 13.6, 3.6, 1.6, color);
     c.fill(cx - 1.8, cy - r - 3.0, 3.6, 4.0, 1.0, color);
@@ -515,6 +570,8 @@ pub fn stopwatch(c: &Card, cx: f32, cy: f32, r: f32, hand: f32, color: Color32) 
 
 /// 重置图标：开口圆弧 + 箭头，`spin` 为整体旋转（弧度）。
 pub fn reset(c: &Card, cx: f32, cy: f32, spin: f32, color: Color32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     let r = 5.6;
     let a0 = -1.1 + spin;
     let a1 = a0 + 5.0;
@@ -535,6 +592,8 @@ pub fn reset(c: &Card, cx: f32, cy: f32, spin: f32, color: Color32) {
 }
 
 pub fn coffee(c: &Card, x: f32, y: f32, color: Color32) {
+let c = c.icon_at(x, y);
+let (x, y) = (0.0, 0.0);
     c.stroke(x - 4.5, y - 2.0, 7.6, 6.0, 1.8, 1.1, color);
     c.arc(x + 3.4, y + 1.0, 1.8, -FRAC_PI_2, FRAC_PI_2, 1.1, color);
     c.seg((x - 2.0, y - 5.8), (x - 2.0, y - 3.8), 1.0, color);
@@ -542,6 +601,8 @@ pub fn coffee(c: &Card, x: f32, y: f32, color: Color32) {
 }
 
 pub fn target(c: &Card, x: f32, y: f32, color: Color32) {
+let c = c.icon_at(x, y);
+let (x, y) = (0.0, 0.0);
     c.ring(x, y, 5.0, 1.1, color);
     c.ring(x, y, 2.4, 1.1, color);
     c.seg((x, y), (x + 5.2, y - 5.2), 1.2, color);
@@ -551,6 +612,8 @@ pub fn target(c: &Card, x: f32, y: f32, color: Color32) {
 /// 办公椅（久坐提醒的图标）：侧面的实心转椅——微微后仰的靠背、扶手、坐垫、气压杆、带滚轮的底座。
 /// 和水滴一样是物体图标，宽约 24k、高约 30k，(x,y) 为中心。
 pub fn chair(c: &Card, x: f32, y: f32, k: f32, color: Color32) {
+let c = c.icon_at(x, y);
+let (x, y) = (0.0, 0.0);
     let p = |dx: f32, dy: f32| (x + dx * k, y + dy * k);
     let bar = |a: (f32, f32), b: (f32, f32), w: f32| {
         c.seg(p(a.0, a.1), p(b.0, b.1), w * k, color);
@@ -569,6 +632,8 @@ pub fn chair(c: &Card, x: f32, y: f32, k: f32, color: Color32) {
 }
 
 pub fn droplet(c: &Card, cx: f32, cy: f32, size: f32, color: Color32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     // 水滴 = 尖顶 + 与两条切线相接的圆底
     let r = size * 0.34;
     let center = (cx, cy + size * 0.5 - r);
@@ -591,6 +656,8 @@ pub(crate) fn bell_swing(elapsed:f64)->f32 {
 }
 
 pub fn bell(c: &Card, x: f32, y: f32, color: Color32, angle:f32) {
+let c = c.icon_at(x, y);
+let (x, y) = (0.0, 0.0);
     let mut pts = Vec::new();
     for i in 0..=12 {
         let a = PI + PI * i as f32 / 12.0;
@@ -610,6 +677,8 @@ pub fn bell(c: &Card, x: f32, y: f32, color: Color32, angle:f32) {
 }
 
 pub fn gear(c: &Card, x: f32, y: f32, color: Color32) {
+let c = c.icon_at(x, y);
+let (x, y) = (0.0, 0.0);
     let points=(0..64).map(|i|{
         let angle=i as f32*TAU/64.0;
         let radius=if i%8<2 || i%8>=6 {7.0}else{5.6};
@@ -620,6 +689,8 @@ pub fn gear(c: &Card, x: f32, y: f32, color: Color32) {
 }
 
 pub fn sliders(c: &Card, x: f32, y: f32, color: Color32) {
+let c = c.icon_at(x, y);
+let (x, y) = (0.0, 0.0);
     for (dy, dx) in [(-2.4f32, -2.0f32), (2.4, 2.2)] {
         c.seg((x - 5.0, y + dy), (x + 5.0, y + dy), 1.1, color);
         c.circle(x + dx, y + dy, 1.9, color);
@@ -627,12 +698,16 @@ pub fn sliders(c: &Card, x: f32, y: f32, color: Color32) {
 }
 
 pub fn plus(c: &Card, cx: f32, cy: f32, r: f32, color: Color32, ink: Color32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     c.circle(cx, cy, r, color);
     c.seg((cx - r * 0.5, cy), (cx + r * 0.5, cy), 1.3, ink);
     c.seg((cx, cy - r * 0.5), (cx, cy + r * 0.5), 1.3, ink);
 }
 
 pub fn pencil(c: &Card, cx: f32, cy: f32, size: f32, color: Color32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     let s = size;
     c.poly(&[(cx - s * 0.30, cy + s * 0.14), (cx + s * 0.22, cy - s * 0.38), (cx + s * 0.40, cy - s * 0.20), (cx - s * 0.12, cy + s * 0.32)], color);
     c.poly(&[(cx - s * 0.40, cy + s * 0.42), (cx - s * 0.30, cy + s * 0.14), (cx - s * 0.12, cy + s * 0.32)], color);
@@ -640,6 +715,8 @@ pub fn pencil(c: &Card, cx: f32, cy: f32, size: f32, color: Color32) {
 
 /// 勾：`t` 0..1 逐笔画出。
 pub fn check(c: &Card, cx: f32, cy: f32, s: f32, t: f32, width: f32, color: Color32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     let a = (cx - s * 0.45, cy + s * 0.02);
     let b = (cx - s * 0.12, cy + s * 0.34);
     let d = (cx + s * 0.48, cy - s * 0.32);
@@ -658,16 +735,20 @@ pub fn check(c: &Card, cx: f32, cy: f32, s: f32, t: f32, width: f32, color: Colo
 }
 
 pub fn checklist(c: &Card, cx: f32, cy: f32, size: f32, ink: Color32, plate: Color32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     c.fill(cx - size / 2.0, cy - size / 2.0, size, size, size * 0.26, plate);
     for dy in [-0.24f32, 0.0, 0.24] {
         let y = cy + dy * size;
-        check(c, cx - size * 0.17, y, size * 0.2, 1.0, 1.6, ink);
+        check(&c, cx - size * 0.17, y, size * 0.2, 1.0, 1.6, ink);
         c.seg((cx + size * 0.04, y), (cx + size * 0.28, y), 1.6, ink);
     }
 }
 
 /// 下载托盘：向下箭头落进收纳盒。`drop` 为箭头下坠位移（拖入时轻微弹跳）。
 pub fn tray(c: &Card, cx: f32, cy: f32, size: f32, drop: f32, color: Color32, shade: Color32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     let u = size / 30.0;
     let ay = cy - 13.0 * u + drop * u;
     c.fill(cx - 1.8 * u, ay, 3.6 * u, 8.0 * u, 1.0 * u, color);
@@ -720,6 +801,8 @@ pub fn file_kind(p: &std::path::Path) -> FileKind {
 }
 
 pub fn file_glyph(c: &Card, kind: FileKind, cx: f32, cy: f32, size: f32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     let s = size / 36.0;
     if kind == FileKind::Folder {
         let back = Color32::from_rgb(230, 167, 38);
@@ -775,7 +858,7 @@ pub fn file_glyph(c: &Card, kind: FileKind, cx: f32, cy: f32, size: f32) {
             }
             c.fill(cx - 3.0 * s, y0 + 19.0 * s, 6.0 * s, 7.0 * s, 1.6 * s, accent);
         }
-        FileKind::Audio => note(c, cx, cy + 2.0 * s, 16.0 * s, accent),
+        FileKind::Audio => note(&c, cx, cy + 2.0 * s, 16.0 * s, accent),
         _ => {
             for i in 0..4 {
                 let y = y0 + 10.0 * s + i as f32 * 4.0 * s;
@@ -796,6 +879,8 @@ pub fn clock_width(c:&Card,text:&str,size:f32)->f32 {
     }
 }
 pub fn clock(c:&Card,x:f32,y:f32,text:&str,size:f32) {
+let c = c.icon_at(x, y);
+let (x, y) = (0.0, 0.0);
     let (digits,x)=if let Some((period,digits))=text.split_once(' ') {
         let numbers=c.galley(digits,size,W::Bold,theme::WHITE);
         let ascent=numbers.rows.first().and_then(|r|r.glyphs.first()).map(|g|g.pos.y).unwrap_or(size*c.s);
@@ -808,6 +893,8 @@ pub fn clock(c:&Card,x:f32,y:f32,text:&str,size:f32) {
 
 /// 图钉：固定的剪贴板条目。
 pub fn pin(c: &Card, cx: f32, cy: f32, size: f32, color: Color32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     let s = size / 10.0;
     c.fill(cx - 2.4 * s, cy - 5.0 * s, 4.8 * s, 4.2 * s, 1.0 * s, color);
     c.poly(&[(cx - 4.2 * s, cy - 1.2 * s), (cx + 4.2 * s, cy - 1.2 * s), (cx + 2.6 * s, cy + 1.0 * s), (cx - 2.6 * s, cy + 1.0 * s)], color);
@@ -816,6 +903,8 @@ pub fn pin(c: &Card, cx: f32, cy: f32, size: f32, color: Color32) {
 
 /// 剪贴板：空状态插图。
 pub fn clipboard_glyph(c: &Card, cx: f32, cy: f32, size: f32, color: Color32, shade: Color32) {
+let c = c.icon_at(cx, cy);
+let (cx, cy) = (0.0, 0.0);
     let u = size / 22.0;
     c.fill(cx - 9.0 * u, cy - 9.0 * u, 18.0 * u, 22.0 * u, 3.0 * u, shade);
     c.stroke(cx - 9.0 * u, cy - 9.0 * u, 18.0 * u, 22.0 * u, 3.0 * u, 1.3, color);
@@ -846,6 +935,8 @@ const CHASE_ROWS: [f32; 23] = [
 ///
 /// `hot`：暂停 0.45 / 播放 0.62 / 按住拖动 1.0，只影响亮度与尾巴长度。
 pub fn chase(c: &Card, x0: f32, head: f32, y: f32, thick: f32, tint: Color32, hot: f32) {
+let c = c.icon_at(x0, y);
+let (x0, y) = (0.0, 0.0);
     let th = thick.max(1.0);
     let hot = hot.clamp(0.0, 1.0);
     let span = head - x0;

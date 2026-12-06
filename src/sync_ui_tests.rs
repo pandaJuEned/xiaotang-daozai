@@ -470,6 +470,34 @@ fn remote_monitor_is_machine_level_and_opt_in() {
 }
 
 #[test]
+fn presence_out_reports_weather_location() {
+    use super::{ENV_LOCK, H};
+    let _g = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    h.app.weather.snapshot = Some(crate::weather::Snapshot {
+        place: "杭州".into(),
+        temp: 19.0,
+        code: 61,
+        auto: true,
+        position: Some(crate::weather::Position {
+            lat: 30.27, lon: 120.15, label: "杭州".into(), region: "浙江 · 中国".into(),
+        }),
+        at: 1,
+        ..Default::default()
+    });
+    let presence = h.app.presence_out();
+    let weather = presence.weather.expect("天气应上报");
+    assert_eq!(weather.city, "杭州");
+    assert_eq!(weather.temp, 19.0);
+    let location = presence.location.expect("定位应上报");
+    assert_eq!(location.label, "杭州");
+    assert_eq!(location.region, "浙江 · 中国");
+    assert!((location.lat - 30.27).abs() < 0.0001);
+    assert!((location.lon - 120.15).abs() < 0.0001);
+    assert!(location.auto);
+}
+
+#[test]
 fn presence_out_reports_messages_music_and_battery() {
     use super::{ENV_LOCK, H};
     let _g = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());

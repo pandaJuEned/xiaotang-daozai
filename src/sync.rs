@@ -769,6 +769,9 @@ pub fn test_connection(base_url: &str, token: &str) -> Result<String, String> {
 pub struct PresenceOut {
     #[serde(default)]
     pub weather: Option<PresenceWeather>,
+    /// 设备当前定位（天气模块自动定位或用户指定城市），NOS 据此显示各设备位置。
+    #[serde(default)]
+    pub location: Option<PresenceLocation>,
     #[serde(default)]
     pub monitor: Option<PresenceMonitor>,
     /// 待提醒数量：只报数字，不报内容——「哪里有通知」而不是「通知了什么」。
@@ -849,6 +852,21 @@ pub struct PresenceWeather {
     pub text: String,
     #[serde(default)]
     pub at: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct PresenceLocation {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub region: String,
+    #[serde(default)]
+    pub lat: f64,
+    #[serde(default)]
+    pub lon: f64,
+    /// 是否来自自动定位（区别于用户手动指定的城市）。
+    #[serde(default)]
+    pub auto: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]

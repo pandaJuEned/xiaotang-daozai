@@ -82,14 +82,15 @@ impl App {
             let [w,h]=image.size;
             let (uw,vh)=if w>h {(h as f32/w as f32,1.0)}else{(1.0,w as f32/h as f32)};
             let uv=Rect::from_center_size(Pos2::new(0.5,0.5),egui::vec2(uw,vh));
-            c.painter.add(egui::epaint::RectShape::filled(c.rect(44.0,art_y,art_size,art_size),10.0*c.s,Color32::WHITE).with_texture(texture.id(),uv));
+            // 专辑封面保持正方形，纵向拉伸只改变它在面板里的位置。
+            c.painter.add(egui::epaint::RectShape::filled(c.rect(44.0,art_y,art_size,art_size/c.ys),10.0*c.s,Color32::WHITE).with_texture(texture.id(),uv));
         } else if has {
             let (a,b)=cover_colors(&np.title);
-            let cc=c.clipped(44.0,art_y,art_size,art_size);
-            cc.vgrad(44.0,art_y,art_size,art_size,10.0,a,b);
-            paint::note(&cc,44.0+art_size/2.0,art_y+art_size/2.0,art_size*0.39,Color32::from_white_alpha(235));
+            let cc=c.clipped(44.0,art_y,art_size,art_size/c.ys);
+            cc.vgrad(44.0,art_y,art_size,art_size/c.ys,10.0,a,b);
+            paint::note(&cc,44.0+art_size/2.0,art_y+art_size/(2.0*c.ys),art_size*0.39,Color32::from_white_alpha(235));
         } else {
-            c.fill(44.0,13.0,62.0,62.0,13.0,Color32::from_rgb(25,25,27));
+            c.fill(44.0,13.0,62.0,62.0/c.ys,13.0,Color32::from_rgb(25,25,27));
             paint::note(c,75.0,44.0,26.0,Color32::from_rgb(110,110,114));
         }
 
@@ -433,17 +434,18 @@ impl App {
         if frac > 0.001 {
             let steps = (120.0 * frac).ceil().max(2.0) as usize;
             let a0 = -FRAC_PI_2;
-            let mut prev = (rx + rr * a0.cos(), ry + rr * a0.sin());
+            let top_point = c.on_circle(rx, ry, rr, a0);
+            let mut prev = top_point;
             for i in 1..=steps {
                 let a = a0 + TAU * frac * i as f32 / steps as f32;
-                let next = (rx + rr * a.cos(), ry + rr * a.sin());
-                let t = ((prev.1 + next.1) * 0.5 - (ry - rr)) / (2.0 * rr);
-                c.seg(prev, next, 7.0, mix(top, bottom, t));
+                let next = c.on_circle(rx, ry, rr, a);
+                let t = ((prev.y + next.y) * 0.5 - top_point.y) / (2.0 * rr * c.s);
+                c.seg_screen(prev, next, 7.0, mix(top, bottom, t));
                 prev = next;
             }
             // 圆头
-            c.circle(rx, ry - rr, 3.5, top);
-            c.circle(prev.0, prev.1, 3.5, mix(top, bottom, (prev.1 - (ry - rr)) / (2.0 * rr)));
+            c.painter.circle_filled(top_point, 3.5 * c.s, top);
+            c.painter.circle_filled(prev, 3.5 * c.s, mix(top, bottom, (prev.y - top_point.y) / (2.0 * rr * c.s)));
         }
         let hand = if self.pomo.running { (self.t as f32 * 1.2) % TAU } else { 0.0 };
         if resting {
@@ -761,15 +763,15 @@ impl App {
         let start = 132.0f32.to_radians();
         let sweep = 276.0f32.to_radians();
         c.arc(cx, cy, r, start, start + sweep, thick, track);
-        c.circle(cx + r * start.cos(), cy + r * start.sin(), thick * 0.5, track);
-        c.circle(cx + r * (start + sweep).cos(), cy + r * (start + sweep).sin(), thick * 0.5, track);
+        c.circle_on(cx, cy, r, start, thick * 0.5, track);
+        c.circle_on(cx, cy, r, start + sweep, thick * 0.5, track);
         let end = start + sweep * frac;
         if frac > 0.002 {
             c.arc(cx, cy, r, start, end, thick, color);
         }
-        c.circle(cx + r * start.cos(), cy + r * start.sin(), thick * 0.55, color);
+        c.circle_on(cx, cy, r, start, thick * 0.55, color);
         if frac > 0.002 {
-            c.circle(cx + r * end.cos(), cy + r * end.sin(), thick * 0.5, color);
+            c.circle_on(cx, cy, r, end, thick * 0.5, color);
         }
     }
 
@@ -1360,12 +1362,12 @@ impl App {
         content.set_opacity(c.painter.opacity());if !c.live{content.disable();}
         content.spacing_mut().item_spacing.y=0.0;content.spacing_mut().scroll.floating=false;content.spacing_mut().scroll.bar_width=4.0*c.s;
         content.visuals_mut().widgets.inactive.bg_fill=Color32::from_gray(80);
-        egui::ScrollArea::vertical().id_salt(("mail-list-scroll",trash,self.mail.manage.unread_only)).max_height(list_bounds.height()*c.s).auto_shrink([false,false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show_rows(&mut content,row_h*c.s,indices.len(),|ui,range|{
+        egui::ScrollArea::vertical().id_salt(("mail-list-scroll",trash,self.mail.manage.unread_only)).max_height(list_bounds.height()*c.s*c.ys).auto_shrink([false,false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show_rows(&mut content,row_h*c.s*c.ys,indices.len(),|ui,range|{
             let rows:Vec<_>=range.map(|i|self.mail_rows()[indices[i]].clone()).collect();
             for raw in rows{
                 let item=self.display_mail(&raw);let hidden=self.mail_code_hidden(&raw);let seen=self.mail_seen(&raw,folder);
-                let(rect,_)=ui.allocate_exact_size(egui::vec2(row_w*c.s,row_h*c.s),egui::Sense::hover());
-                let mut row=Card::new(ui,rect.min,ui.clip_rect());row.s=c.s;row.live=c.live;
+                let(rect,_)=ui.allocate_exact_size(egui::vec2(row_w*c.s,row_h*c.s*c.ys),egui::Sense::hover());
+                let mut row=c.child(ui,rect.min,ui.clip_rect());
                 let hit=row.hit(0.0,0.0,row_w,row_h-1.0,("mail-row",item.uid,item.account.as_str()));
                 let hovered=ui.ctx().pointer_hover_pos().is_some_and(|p|rect.contains(p)&&ui.clip_rect().contains(p));
                 let ready=self.mail_ready(&item.account,folder);let actions=trash||hovered&&ready;
@@ -1448,7 +1450,7 @@ impl App {
         content.spacing_mut().item_spacing.y=6.0*c.s;
         content.style_mut().spacing.scroll.floating=false;
         content.spacing_mut().scroll.bar_width=4.0*c.s;
-        egui::ScrollArea::vertical().id_salt(("mail-body",&item.account,item.uid)).max_height(90.0*c.s).auto_shrink([false,false]).show(&mut content,|ui|{
+        egui::ScrollArea::vertical().id_salt(("mail-body",&item.account,item.uid)).max_height(90.0*c.s*c.ys).auto_shrink([false,false]).show(&mut content,|ui|{
             if !body.is_empty() {
                 crate::mail_reader::body_ui(ui,body.as_ref(),11.5*c.s);
             }else if item.links.is_empty(){

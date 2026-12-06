@@ -129,10 +129,11 @@ fn event_status(event:&mail::Meeting,now:i64,today:NaiveDate)->String {
     else{"已开始".into()}
 }
 pub(crate) fn source_icon(c:&Card,source:Source<'_>,x:f32,y:f32,size:f32) {
-    let rect=c.rect(x,y,size,size);
+    // 图标本身保持正方形，纵向拉伸只改变它在页面里的位置。
+    let rect=c.rect(x,y,size,size/c.ys);
     let ding=matches!(source,Source::Calendar(Some(calendar::Provider::DingTalk)));
     let rect=if ding{
-        c.fill(x,y,size,size,size*5.0/24.0,Color32::from_rgb(0,127,255));
+        c.fill(x,y,size,size/c.ys,size*5.0/24.0,Color32::from_rgb(0,127,255));
         rect.shrink(rect.width()*0.1)
     }else{rect};
     let icon=match source {
@@ -155,6 +156,19 @@ pub(crate) fn source_icon(c:&Card,source:Source<'_>,x:f32,y:f32,size:f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identical_all_day_events_from_sync_are_merged_for_display() {
+        let ctx=egui::Context::default();
+        let mut app=crate::app::App::new(&ctx,crate::app::Options{fetch_lyrics:false,pet_idle:1e9});
+        let day=chrono::NaiveDate::from_ymd_opt(2026,12,6).unwrap();
+        let start=day.and_hms_opt(0,0,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp();
+        app.calendar.local=["a","b","c"].into_iter().map(|uid|crate::local_calendar::Entry{
+            event:mail::Meeting{uid:uid.into(),title:"大雪".into(),start,end:Some(start+86400),all_day:true,at:String::new()},
+            reminder:None,
+        }).collect();
+        let entries=app.calendar_entries(day);
+        assert_eq!(entries.len(),1,"同标题同日期的同步重复日程只显示一条");
+    }
     #[test]
     fn featured_calendar_excludes_ended_and_all_day_events() {
         let make=|uid:&str,start,end,all_day|mail::Meeting{uid:uid.into(),title:uid.into(),start,end:Some(end),all_day,at:String::new()};
@@ -277,16 +291,26 @@ impl App {
         let mail=self.mail.recent.iter().filter_map(|item|item.meeting.as_ref().filter(|event|!self.mail_event_ignored(event)).map(|event|(event,Source::Mail(item.account.as_str()))));
         let mut events:Vec<Entry<'_>>=vec![];
         let mut seen=std::collections::HashMap::<String,usize>::new();
+        // 多端同步可能把同一条全天日程以不同 UID 写进来（如三个「大雪」），
+        // 展示时按标题 + 日期再合并一次，不改动本机数据。
+        let mut seen_same=std::collections::HashMap::<String,usize>::new();
         let local=self.calendar.local.iter().map(|entry|(&entry.event,Source::Local));
         // 课表（NOS）：与服务端返回的课表事件合并进同一份日程；课间休息单独来源（灰）。
         let nos=self.nos_events.iter().map(|event|(event,Source::Nos));
         let breaks=self.nos_breaks.iter().map(|event|(event,Source::NosBreak));
         for (event,source) in work.chain(mail).chain(local).chain(nos).chain(breaks).filter(|(event,_)|occurs_on(event,day)) {
             let key=entry_key(event);
-            if let Some(&index)=seen.get(&key) {
+            let same_key=format!("{}|{}|{}",event.all_day,event.start,event.title.trim());
+            let found=seen.get(&key).or_else(||seen_same.get(&same_key)).copied();
+            if let Some(index)=found {
                 let entry=&mut events[index];
                 if !entry.sources.contains(&source){entry.sources.push(source);}
-            }else{seen.insert(key,events.len());events.push(Entry{event,sources:vec![source]});}
+                seen.insert(key,index);
+            }else{
+                seen.insert(key,events.len());
+                seen_same.insert(same_key,events.len());
+                events.push(Entry{event,sources:vec![source]});
+            }
         }
         events.sort_by(|a,b|(!a.event.all_day,a.event.start,&a.event.title,&a.event.uid).cmp(&(!b.event.all_day,b.event.start,&b.event.title,&b.event.uid)));
         events

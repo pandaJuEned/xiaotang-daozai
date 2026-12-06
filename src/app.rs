@@ -1328,6 +1328,17 @@ impl App {
                 at: snapshot.at,
             }
         });
+        // 定位取自天气模块当前快照：自动定位与手动指定城市都带上，NOS 只展示不存储。
+        let location = self.weather.snapshot.as_ref().and_then(|snapshot| {
+            let position = snapshot.position.as_ref()?;
+            Some(crate::sync::PresenceLocation {
+                label: position.label.clone(),
+                region: position.region.clone(),
+                lat: position.lat,
+                lon: position.lon,
+                auto: snapshot.auto,
+            })
+        });
         let monitor = self.monitor_last.as_ref().map(|snapshot| {
             crate::sync::PresenceMonitor {
                 cpu: snapshot.cpu_percent,
@@ -1350,6 +1361,7 @@ impl App {
         });
         crate::sync::PresenceOut {
             weather,
+            location,
             monitor,
             alerts: self.alerts.len() as u32,
             focus: matches!(self.pomo.state.as_str(), "running" | "paused").then(|| {
@@ -2119,10 +2131,12 @@ impl App {
                 self.navigate_page(right);
             } else if scroll!=0.0 {
                 let cursor=env.cursor.unwrap()-self.content_origin(win).to_vec2();
+                // 下面的区域都按页面设计坐标写死；内容纵向铺满后先把指针换算回去。
+                let design_cursor=Pos2::new(cursor.x,cursor.y/(PH/self.page_design_h(self.page)));
                 let mail_reading=self.page==5 && self.mail.open_uid.is_some();
-                let mail_list=self.page==5 && !self.mail.accounts.is_empty() && self.mail.open_uid.is_none() && self.mail_list_bounds().contains(cursor);
-                let music_volume=self.page==0 && (Rect::from_min_max(Pos2::new(354.0,106.0),Pos2::new(380.0,130.0)).contains(cursor)
-                    || self.music_volume_open && crate::pages::MUSIC_VOLUME_RECT.contains(cursor));
+                let mail_list=self.page==5 && !self.mail.accounts.is_empty() && self.mail.open_uid.is_none() && self.mail_list_bounds().contains(design_cursor);
+                let music_volume=self.page==0 && (Rect::from_min_max(Pos2::new(354.0,106.0),Pos2::new(380.0,130.0)).contains(design_cursor)
+                    || self.music_volume_open && crate::pages::MUSIC_VOLUME_RECT.contains(design_cursor));
                 if mail_reading || mail_list || music_volume {self.wheel_delta=0.0;}
                 else {
                     // 累积高精度滚轮的小幅输入；停顿或反向时丢弃上一段余量。
@@ -2133,16 +2147,16 @@ impl App {
                         let next=self.wheel_delta<0.0;
                         self.wheel_delta=0.0;
                         let calendar_max=if self.page==CALENDAR_PAGE {self.calendar_scroll_max(env)}else{0};
-                        let calendar_body=self.page==CALENDAR_PAGE && Rect::from_min_max(Pos2::new(163.0,52.0),Pos2::new(378.0,208.0)).contains(cursor);
+                        let calendar_body=self.page==CALENDAR_PAGE && Rect::from_min_max(Pos2::new(163.0,52.0),Pos2::new(378.0,208.0)).contains(design_cursor);
                         let clipboard_tab=self.page==3 && self.shelf_tab==1;
-                        let clipboard_body=clipboard_tab && Rect::from_min_max(Pos2::new(42.0,31.0),Pos2::new(377.0,124.0)).contains(cursor);
+                        let clipboard_body=clipboard_tab && Rect::from_min_max(Pos2::new(42.0,31.0),Pos2::new(377.0,124.0)).contains(design_cursor);
                         let list=match self.page {
                             CALENDAR_PAGE if calendar_body=>Some((&mut self.calendar.view.first,calendar_max)),
-                            4 if Rect::from_min_max(Pos2::new(196.0,31.0),Pos2::new(377.0,124.0)).contains(cursor)
+                            4 if Rect::from_min_max(Pos2::new(196.0,31.0),Pos2::new(377.0,124.0)).contains(design_cursor)
                                 =>Some((&mut self.todo_first,self.todos.items.len().saturating_sub(3))),
                             3 if clipboard_body
                                 =>Some((&mut self.clip_first,self.clipboard.lock().items.len().saturating_sub(crate::pages::CLIP_ROWS))),
-                            3 if !clipboard_tab && Rect::from_min_max(Pos2::new(36.0,28.0),Pos2::new(383.0,128.0)).contains(cursor)
+                            3 if !clipboard_tab && Rect::from_min_max(Pos2::new(36.0,28.0),Pos2::new(383.0,128.0)).contains(design_cursor)
                                 =>Some((&mut self.shelf_first,self.shelf.items.len().saturating_sub(5))),
                             _=>None,
                         };
@@ -2307,7 +2321,9 @@ impl App {
         if reveal > 0.004 && !banner && !restoring_lyrics {
             let c = base.shifted(0.0, (1.0 - reveal) * -5.0).faded(reveal);
             let c = if reveal < 0.6 { c.ghost() } else { c };
-            if self.calendar.draft.is_some(){self.draw_calendar_editor(&c);}else if self.task_dialog.is_some(){self.draw_task_editor(&c);}else{self.panel_body(&c, env, &mut cmds);}
+            // 编辑器沿用旧版式坐标，跟页面内容一起纵向铺满。
+            let editor_c = c.stretched_to(140.0,PH);
+            if self.calendar.draft.is_some(){self.draw_calendar_editor(&editor_c);}else if self.task_dialog.is_some(){self.draw_task_editor(&editor_c);}else{self.panel_body(&c, env, &mut cmds);}
             if !self.toast_below {self.toast_layer(&c,106.0);}
         }
         // 岛下的确认提示使用独立裁剪区域，收起时跟随岛体下沿。
@@ -2319,12 +2335,13 @@ impl App {
             } else {origin};
             self.toast_layer(&Card::new(ui,toast_origin,win),h+8.0)
         }else{None};
+        let content_ys = PH / 140.0;
         if (self.adding||self.editing.is_some()) && reveal > 0.9 && self.page == 4 && self.page_e() > 0.25 {
-            self.input_field(ui, origin, &mut cmds);
+            self.input_field(ui, origin, content_ys, &mut cmds);
         }
 
-        if self.task_dialog.is_some() && reveal>0.9 {self.task_editor_inputs(ui,origin,&mut cmds);}
-        if self.calendar.draft.is_some() && reveal>0.9 {self.calendar_editor_inputs(ui,origin,&mut cmds);}
+        if self.task_dialog.is_some() && reveal>0.9 {self.task_editor_inputs(ui,origin,content_ys,&mut cmds);}
+        if self.calendar.draft.is_some() && reveal>0.9 {self.calendar_editor_inputs(ui,origin,content_ys,&mut cmds);}
 
         // ---------- 输出 ----------
         let rel = |r: Rect| r.translate(-win.min.to_vec2());
@@ -3075,6 +3092,18 @@ impl App {
     // ---------------------------------------------------------------
     // 面板主体：页标题 + 页面（带切页过渡）+ 翻页箭头 + 页码豆
     // ---------------------------------------------------------------
+    /// 页面内容原本按各自的高度布局；面板统一到 PH 后按这个比例纵向铺满。
+    /// 已经是高页面的（天气 / 监控 / 异地 / 日历 / 邮件详情）保持原样。
+    pub(crate) fn page_design_h(&self, page: usize) -> f32 {
+        match page {
+            QUOTA_PAGE => 176.0,
+            CALENDAR_PAGE => 216.0,
+            WEATHER_PAGE | MONITOR_PAGE | REMOTE_PAGE => PH,
+            MAIL_PAGE if self.mail.open_uid.is_some() => 236.0,
+            _ => 140.0,
+        }
+    }
+
     fn panel_body(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
         let settings=c.hit(380.0,4.0,28.0,28.0,"page-settings").on_hover_text(format!("打开{}设置窗口",PAGE_NAMES[self.page]));
         let (hover,press)=c.hover_t(&settings);
@@ -3082,16 +3111,18 @@ impl App {
         paint::gear(&c.scaled(394.0,18.0,0.8*(1.0-press*0.08)),394.0,18.0,paint::mix(theme::GRAY,theme::WHITE,hover));
         if settings.clicked(){self.settings_tab=PAGE_SETTINGS_TABS[self.page];self.open_settings();}
         if self.subpage==Some(self.page) {
-            c.text(15.0,25.0,"‹",19.0,W::Bold,theme::WHITE,H::Left);
+            // 二级设置页同样按 140 的旧版式绘制，跟主页一起铺满。
+            let pc=c.stretched_to(140.0,PH);
+            pc.text(15.0,25.0,"‹",19.0,W::Bold,theme::WHITE,H::Left);
             // 健康提醒设置沿用主页的标题 + 喝水/久坐切换，切到哪边就设置哪边。
-            if self.page==2 && self.health_time {c.text(31.0,25.0,"提醒时段",size::TITLE,W::Bold,theme::WHITE,H::Left);}
-            else if self.page==2 {let sv=self.sit_view_t.pos.clamp(0.0,1.0);self.health_tabs(c,31.0,sv);}
-            else {c.text(37.0,25.0,"专注设置",size::TITLE,W::Bold,theme::WHITE,H::Left);}
+            if self.page==2 && self.health_time {pc.text(31.0,25.0,"提醒时段",size::TITLE,W::Bold,theme::WHITE,H::Left);}
+            else if self.page==2 {let sv=self.sit_view_t.pos.clamp(0.0,1.0);self.health_tabs(&pc,31.0,sv);}
+            else {pc.text(37.0,25.0,"专注设置",size::TITLE,W::Bold,theme::WHITE,H::Left);}
             // 「提醒时段」二级页的返回先回到健康提醒设置，再退出设置。
-            if c.hit(9.0,7.0,28.0,23.0,"subpage-back").clicked(){
+            if pc.hit(9.0,7.0,28.0,23.0,"subpage-back").clicked(){
                 if self.page==2 && self.health_time {self.health_time=false;} else {self.subpage=None;self.focus_editing=false;}
             }
-            self.page_settings(c);self.nav(c);return;
+            self.page_settings(&pc);self.nav(c);return;
         }
         let e = self.page_e();
         let in_tx = e < 0.55 && self.page_from != self.page;
@@ -3101,21 +3132,25 @@ impl App {
             let new_a = smoothstep(0.03, 0.28, e);
             let old_dx = -self.page_dir * 18.0 * anim::ease_out_cubic(e / 0.3);
             if old_a > 0.0 {
-                let oc = c.faded(old_a).ghost();
+                let oc = c.faded(old_a).ghost().stretched_to(self.page_design_h(self.page_from),PH);
                 self.page_title(self.page_from, &oc);
                 self.render_page(self.page_from, &oc.shifted(old_dx, 0.0), env, &mut Vec::new());
             }
-            let nc = c.faded(new_a);
+            let nc = c.faded(new_a).stretched_to(self.page_design_h(self.page),PH);
             self.page_title(self.page, &nc);
             let nc = nc.shifted(self.slide.pos, 0.0);
             let nc = if e < 0.12 { nc.ghost() } else { nc };
             self.render_page(self.page, &nc, env, cmds);
         } else {
-            self.page_title(self.page, c);
-            self.render_page(self.page, c, env, cmds);
+            let pc = c.stretched_to(self.page_design_h(self.page),PH);
+            self.page_title(self.page, &pc);
+            self.render_page(self.page, &pc, env, cmds);
         }
         self.nav(c);
-        if self.page==0 && c.live {self.draw_music_volume(c,cmds);self.draw_webdav_list(c,cmds);}
+        if self.page==0 && c.live {
+            let pc = c.stretched_to(self.page_design_h(self.page),PH);
+            self.draw_music_volume(&pc,cmds);self.draw_webdav_list(&pc,cmds);
+        }
     }
 
     fn page_title(&self, page: usize, c: &Card) {
@@ -3642,8 +3677,8 @@ impl App {
     }
 
     /// 待办输入框：真正的 egui 文本框，放在待办卡片顶部那一行。
-    fn input_field(&mut self, ui: &mut egui::Ui, origin: Pos2, cmds: &mut Vec<Cmd>) {
-        let rect = Rect::from_min_size(origin + Vec2::new(222.0, 37.0), Vec2::new(142.0, 18.0));
+    fn input_field(&mut self, ui: &mut egui::Ui, origin: Pos2, ys: f32, cmds: &mut Vec<Cmd>) {
+        let rect = Rect::from_min_size(origin + Vec2::new(222.0, 37.0 * ys), Vec2::new(142.0, 18.0));
         let mut buf = std::mem::take(&mut self.buf);
         let te = egui::TextEdit::singleline(&mut buf)
             .id(egui::Id::new("todo-input"))

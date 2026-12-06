@@ -485,7 +485,7 @@ fn resized_font_atlases_stop_reuploading_and_release_unused_sizes(){
 #[test]
 fn focus_durations_support_direct_input_and_keep_the_current_timer(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    h.app.open_settings_category(2);h.hover(H::local(200.0,60.0),1.0);
+    h.app.open_settings_category(2);h.hover(h.page(200.0,60.0),1.0);
     let remaining=h.app.pomo.remaining;
     for (label,input,expected,rest) in [("25 分钟","45",45,false),("5 分钟","12",12,true),("45 分钟","999",180,false),("12 分钟","0",1,true),("180 分钟","abc",180,false)]{
         h.cmds.clear();h.click_text(label);h.frame(vec![]);
@@ -502,11 +502,11 @@ fn focus_durations_support_direct_input_and_keep_the_current_timer(){
     h.frame(vec![egui::Event::Key{key:egui::Key::Escape,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()}]);
     h.frame(vec![]);assert_eq!(h.app.settings.focus_minutes,180,"Esc 应取消本次输入");
     h.click_text("180 分钟");h.frame(vec![]);h.frame(vec![egui::Event::Text("50".into())]);
-    h.click(H::local(268.0,62.0));h.frame(vec![]);
+    h.click(h.page(268.0,62.0));h.frame(vec![]);
     assert_eq!(h.app.settings.focus_minutes,51,"点击加号应先保存输入，再增加一分钟");
     assert_eq!(crate::model::Settings::load().focus_minutes,51);
     h.click_text("51 分钟");h.frame(vec![]);h.frame(vec![egui::Event::Text("40".into())]);
-    h.click(H::local(50.0,65.0));h.frame(vec![]);
+    h.click(h.page(50.0,65.0));h.frame(vec![]);
     assert_eq!(h.app.settings.focus_minutes,40,"点击别处应保存输入");
     assert!(!h.app.is_editing());
 }
@@ -748,16 +748,16 @@ fn local_calendar_editor_makes_storage_scope_visible_with_connected_accounts() {
     crate::calendar::save_config(&cfg).unwrap();h.app.calendar=crate::app::CalendarState::load();
     let remote=crate::mail::Meeting{all_day:false,title:"飞书会议".into(),start:chrono::Local::now().timestamp()+3600,end:None,at:String::new(),uid:"remote-event".into()};
     h.app.calendar.events.push(remote.clone());
-    h.app.open_calendar(None);h.hover(H::local(300.0,40.0),1.0);
-    h.click(H::local(124.0,18.0));h.hover(H::local(300.0,40.0),0.3);
+    h.app.open_calendar(None);h.hover(h.page(300.0,40.0),1.0);
+    h.click(h.page(124.0,18.0));h.hover(h.page(300.0,40.0),0.3);
     assert!(h.app.calendar.draft.is_some());
     let visible=|h:&H,text:&str|h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()==text));
     assert!(visible(&h,"仅保存在本机"));assert!(visible(&h,"保存到本机"));
-    h.click(H::local(334.0,199.0));h.frame(vec![]);
+    h.click(h.page(334.0,199.0));h.frame(vec![]);
     assert!(!h.app.calendar.draft.as_ref().unwrap().error.is_empty());
     assert!(visible(&h,"仅保存在本机"),"填写错误时仍需说明保存范围");
     h.app.calendar.draft.as_mut().unwrap().title="自己的安排".into();
-    h.click(H::local(334.0,199.0));h.frame(vec![]);
+    h.click(h.page(334.0,199.0));h.frame(vec![]);
     assert!(h.app.calendar.draft.is_none());assert_eq!(h.app.calendar.local.len(),1);
     assert_eq!(crate::local_calendar::load().unwrap()[0].event.title,"自己的安排");
     assert_eq!(h.app.calendar.events.len(),1);assert_eq!(h.app.calendar.events[0].uid,remote.uid);
@@ -787,9 +787,9 @@ fn local_calendar_can_create_edit_reload_and_remind_without_accounts() {
     assert!(h.app.history.iter().any(|alert|alert.meeting.as_ref().is_some_and(|(event,source)|event.uid==uid && source=="本机日程")));
     h.app.open_calendar_editor(Some(&uid));h.app.calendar.draft.as_mut().unwrap().title="改后的安排".into();h.app.save_calendar_editor();
     let saved=crate::local_calendar::load().unwrap();assert_eq!(saved.len(),1);assert_eq!(saved[0].event.uid,uid);assert_eq!(saved[0].event.title,"改后的安排");
-    h.app.open_calendar_editor(Some(&uid));h.hover(H::local(300.0,40.0),1.0);
-    h.click(H::local(84.0,199.0));assert_eq!(h.app.calendar.local.len(),1,"删除先确认");
-    h.click(H::local(84.0,199.0));assert!(h.app.calendar.local.is_empty());assert!(crate::local_calendar::load().unwrap().is_empty());
+    h.app.open_calendar_editor(Some(&uid));h.hover(h.page(300.0,40.0),1.0);
+    h.click(h.page(84.0,199.0));assert_eq!(h.app.calendar.local.len(),1,"删除先确认");
+    h.click(h.page(84.0,199.0));assert!(h.app.calendar.local.is_empty());assert!(crate::local_calendar::load().unwrap().is_empty());
 }
 
 #[test]
@@ -892,22 +892,23 @@ fn settings_keep_dark_buttons_when_system_theme_changes() {
 fn expanded_settings_routes_preserve_inline_controls(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     for (page,tab) in crate::app::PAGE_SETTINGS_TABS.into_iter().enumerate(){
-        let mut h=H::new();h.app.show_page(page);h.hover(H::local(200.0,40.0),1.0);
-        h.click(H::local(394.0,18.0));
+        let mut h=H::new();h.app.show_page(page);h.hover(h.page(200.0,40.0),1.0);
+        h.click(h.page(394.0,18.0));
         assert!(h.app.settings_open,"页面 {page} 应打开设置窗口");
         assert_eq!(h.app.settings_tab,tab);assert_eq!(h.app.page,page);
         assert!(h.app.subpage.is_none());
     }
-    for (page,point) in [(1,H::local(111.0,18.0)),(2,H::local(149.0,110.0))]{
-        let mut h=H::new();h.app.show_page(page);h.hover(H::local(200.0,40.0),1.0);
+    for page in [1,2]{
+        let mut h=H::new();h.app.show_page(page);h.hover(h.page(200.0,40.0),1.0);
+        let point=if page==1{h.page(111.0,18.0)}else{h.page(149.0,110.0)};
         h.click(point);assert_eq!(h.app.subpage,Some(page));assert!(!h.app.settings_open);
-        h.click(H::local(394.0,18.0));assert!(h.app.settings_open);
+        h.click(h.page(394.0,18.0));assert!(h.app.settings_open);
         assert_eq!(h.app.subpage,Some(page),"打开完整设置后应保留岛内调整页");
     }
-    let mut h=H::new();h.app.show_page(3);h.hover(H::local(200.0,40.0),1.0);
-    h.click(H::local(330.0,18.0));assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::AddFiles)));
+    let mut h=H::new();h.app.show_page(3);h.hover(h.page(200.0,40.0),1.0);
+    h.click(h.page(330.0,18.0));assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::AddFiles)));
     assert!(!h.app.settings_open);
-    h.app.show_page(6);h.hover(H::local(200.0,40.0),1.0);h.click(H::local(319.0,18.0));
+    h.app.show_page(6);h.hover(h.page(200.0,40.0),1.0);h.click(h.page(319.0,18.0));
     assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::QuotaRefresh)));assert!(!h.app.settings_open);
 }
 
@@ -1095,6 +1096,11 @@ impl H {
     }
     fn local(x: f32, y: f32) -> Pos2 {
         Pos2::new((WIN_W - PW) / 2.0 + x, y)
+    }
+    /// 页面内容坐标：页面按旧设计高度画、再纵向铺满 PH，点击点也要跟着换算。
+    fn page(&self, x: f32, y: f32) -> Pos2 {
+        let ys = PH / self.app.page_design_h(self.app.page());
+        Pos2::new((WIN_W - PW) / 2.0 + x, y * ys)
     }
     fn quota_accounts(&mut self,count:usize) {
         use crate::quota::{Account,Provider,Snapshot,Window};
@@ -1466,15 +1472,15 @@ fn web_video_is_hidden_without_changing_music_preferences(){
     assert!(h.app.ly.lyrics.is_none() && h.app.ly.error.is_none(),"切到视频应清除上一首歌词和歌词错误");
     assert!(tx.send(Ok((crate::lyrics::parse_lrc("[00:01.00]late song"),false))).is_err(),"视频不能接收旧歌曲迟到的查询结果");
     h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
-    h.click(H::local(74.0,118.0));
+    h.click(h.page(74.0,118.0));
     assert!(h.app.show_lyrics,"视频页面的标签不应切换用户的歌曲歌词偏好");
-    h.click(H::local(210.5,118.0));
+    h.click(h.page(210.5,118.0));
     assert!(!h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Media(_))),"音乐页不应控制被隐藏的视频");
     assert!(!matches!(h.app.pet_state(),crate::extras::PetState::Music),"视频不应触发听歌表情");
     h.app.opts.fetch_lyrics=false;
     h.media=crate::smtc::NowPlaying{title:"Track".into(),artist:"Artist".into(),duration:120.0,..Default::default()};
     h.hover(Pos2::new(WIN_W/2.0,12.0),0.5);
-    h.click(H::local(74.0,118.0));
+    h.click(h.page(74.0,118.0));
     assert!(!h.app.show_lyrics,"回到歌曲时应恢复原来的词按钮");
 }
 
@@ -1593,15 +1599,15 @@ fn music_volume_popup_opens_and_mute_restores_the_selected_players_level(){
     h.media=crate::smtc::NowPlaying{source:"QQMusic.exe".into(),title:"Track".into(),artist:"Artist".into(),duration:120.0,volume:Some((60,false)),..Default::default()};
     h.app.volume_ui=Some((45,false));
     h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
-    h.click(H::local(367.0,118.0));
+    h.click(h.page(367.0,118.0));
     assert!(h.app.music_volume_open);
     assert!(h.cmds.is_empty(),"打开浮条不应改变音量或静音");
-    h.hover(H::local(367.0,92.0),0.2);h.click(H::local(367.0,92.0));
+    h.hover(h.page(367.0,92.0),0.2);h.click(h.page(367.0,92.0));
     assert!(h.cmds.contains(&crate::app::Cmd::MusicVolume(crate::smtc::Transport::SetMute(true),"QQMusic.exe".into())));
     assert!(!h.cmds.contains(&crate::app::Cmd::ToggleMute));
     assert_eq!(h.app.music_volume_ui,Some((60,true)));
     assert_eq!(h.app.volume_ui,Some((45,false)));
-    h.click(H::local(367.0,92.0));
+    h.click(h.page(367.0,92.0));
     assert_eq!(h.app.music_volume_ui,Some((60,false)),"恢复时沿用静音前的音量");
     assert!(h.cmds.contains(&crate::app::Cmd::MusicVolume(crate::smtc::Transport::SetMute(false),"QQMusic.exe".into())));
 }
@@ -1610,15 +1616,15 @@ fn music_volume_popup_opens_and_mute_restores_the_selected_players_level(){
 fn music_volume_popup_slider_unmutes_and_scrolls_without_changing_pages(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     h.media=crate::smtc::NowPlaying{source:"QQMusic.exe".into(),title:"Track".into(),artist:"Artist".into(),volume:Some((60,true)),..Default::default()};
-    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.click(H::local(367.0,118.0));h.hover(H::local(367.0,53.5),0.2);
-    h.click(H::local(367.0,53.5));
+    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.click(h.page(367.0,118.0));h.hover(h.page(367.0,53.5),0.2);
+    h.click(h.page(367.0,53.5));
     assert_eq!(h.app.music_volume_ui,Some((50,false)));
     assert!(h.cmds.contains(&crate::app::Cmd::MusicVolume(crate::smtc::Transport::SetVolume(50),"QQMusic.exe".into())));
     h.wheel(120.0);assert_eq!(h.app.music_volume_ui,Some((54,false)));assert_eq!(h.app.page,0);
-    h.click(H::local(367.0,32.0));assert_eq!(h.app.music_volume_ui,Some((100,false)));
-    h.click(H::local(367.0,75.0));assert_eq!(h.app.music_volume_ui,Some((0,false)));
-    h.click(H::local(387.0,68.0));assert_eq!(h.app.page,0,"浮条遮挡部分不能穿透触发翻页");
-    h.click(H::local(387.0,18.0));assert!(!h.app.settings_open,"浮条遮挡部分不能穿透打开设置");
+    h.click(h.page(367.0,32.0));assert_eq!(h.app.music_volume_ui,Some((100,false)));
+    h.click(h.page(367.0,75.0));assert_eq!(h.app.music_volume_ui,Some((0,false)));
+    h.click(h.page(387.0,68.0));assert_eq!(h.app.page,0,"浮条遮挡部分不能穿透触发翻页");
+    h.click(h.page(387.0,18.0));assert!(!h.app.settings_open,"浮条遮挡部分不能穿透打开设置");
 }
 
 #[test]
@@ -1659,13 +1665,13 @@ fn music_volume_popup_gallery(){
 fn music_volume_wheel_and_player_switch_keep_system_volume_untouched(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     h.media=crate::smtc::NowPlaying{source:"QQMusic.exe".into(),title:"Track".into(),artist:"Artist".into(),volume:Some((60,true)),..Default::default()};
-    h.app.volume_ui=Some((45,false));h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.hover(H::local(367.0,118.0),0.2);h.wheel(120.0);
+    h.app.volume_ui=Some((45,false));h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.hover(h.page(367.0,118.0),0.2);h.wheel(120.0);
     assert!(h.cmds.contains(&crate::app::Cmd::MusicVolume(crate::smtc::Transport::SetVolume(64),"QQMusic.exe".into())),"音量={:?} 命令={:?} 页={} 指针={:?}",h.app.music_volume_ui,h.cmds,h.app.page,h.cursor);
     assert_eq!(h.app.music_volume_ui,Some((64,false)));
     h.media.source="cloudmusic.exe".into();h.media.volume=Some((22,false));h.frame(vec![]);
     assert_eq!(h.app.music_volume_ui,Some((22,false)),"换播放器立即更新独立音量");
     assert_eq!(h.app.volume_ui,Some((45,false)));
-    h.media.volume=None;h.cmds.clear();h.click(H::local(367.0,118.0));h.wheel(120.0);
+    h.media.volume=None;h.cmds.clear();h.click(h.page(367.0,118.0));h.wheel(120.0);
     assert!(h.cmds.is_empty(),"没有应用会话时不可回退到系统音量");
 }
 
@@ -1729,12 +1735,12 @@ fn music_lyrics_show_in_a_separate_right_column() {
     let current=h.shapes.iter().find_map(|shape|match &shape.shape {
         egui::Shape::Text(text) if text.galley.text()=="当前歌词"=>Some(text.pos),_=>None,
     }).expect("展开页应显示同步歌词");
-    assert!(current.x>=H::local(243.0,0.0).x,"歌词必须位于播放器右侧");
+    assert!(current.x>=h.page(243.0,0.0).x,"歌词必须位于播放器右侧");
     let title=h.shapes.iter().find_map(|shape|match &shape.shape {
         egui::Shape::Text(text) if text.galley.text()=="Track"=>Some(text.pos),_=>None,
     }).unwrap();
-    assert!(title.x<H::local(233.0,0.0).x);
-    h.click(H::local(74.0,118.0));
+    assert!(title.x<h.page(233.0,0.0).x);
+    h.click(h.page(74.0,118.0));
     assert!(!h.app.show_lyrics);
     h.frame(vec![]);
     assert!(!h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text()=="当前歌词")));
@@ -1818,7 +1824,7 @@ fn music_lyrics_island_toggle_is_independent_and_persistent() {
     h.media=crate::smtc::NowPlaying{title:"Track".into(),artist:"Artist".into(),position:7.0,duration:120.0,..Default::default()};
     h.app.set_lyrics("Track","Artist",120.0,crate::lyrics::parse_lrc("[00:05]当前歌词\n[00:10]下一句"));
     h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
-    h.click(H::local(313.0,118.0));
+    h.click(h.page(313.0,118.0));
     assert!(h.app.settings.island_lyrics);
     assert!(!h.app.show_lyrics && !h.app.settings.lyrics_enabled);
     let saved=crate::model::Settings::load();
@@ -2645,9 +2651,9 @@ fn kiro_ring_uses_logo_for_all_point_balances_and_skins(){
     for skin in crate::model::Skin::ALL{for remaining in [0.0,0.01,99.9,1000.0,10000.0]{
         let mut h=H::new();h.app.settings.skin=skin;let snapshot=kiro_snapshot(remaining,10000.0);let full=format!("{} 点",snapshot.windows[0].value_text());
         h.app.quota.config.accounts.push(crate::quota::Account{id:"kiro".into(),provider:crate::quota::Provider::Kiro,alias:"Kiro".into(),source:"kiro.json".into(),slot:None,enabled:true,pinned:true});h.app.quota.config.selected="kiro".into();
-        h.app.quota_event(crate::quota::Event{id:"kiro".into(),result:Ok(snapshot)});h.app.show_page(6);h.hover(H::local(300.0,60.0),0.7);
+        h.app.quota_event(crate::quota::Event{id:"kiro".into(),result:Ok(snapshot)});h.app.show_page(6);h.hover(h.page(300.0,60.0),0.7);
         let find=|wanted:&str|h.shapes.iter().find_map(|shape|match &shape.shape{egui::Shape::Text(t)if t.galley.text()==wanted=>Some(t.visual_bounding_rect()),_=>None}).unwrap_or_else(||panic!("缺少文本 {wanted}"));
-        let center=H::local(103.0,105.0);
+        let center=h.page(103.0,105.0);
         let logo=h.shapes.iter().find_map(|shape|match &shape.shape{egui::Shape::Mesh(mesh)=>{let rect=mesh.calc_bounds();(rect.center().distance(center)<0.8&&(30.0..36.0).contains(&rect.width())).then_some(rect)},_=>None}).expect("圆环中心应显示 Kiro 标识");
         for corner in [logo.left_top(),logo.right_top(),logo.left_bottom(),logo.right_bottom()]{assert!(corner.distance(center)<27.5,"{skin:?} 的标识应位于圆环内");}
         assert!(!find("月度额度剩余").intersects(find(&full)),"{skin:?} {remaining} 点的标签重叠");
@@ -2664,8 +2670,8 @@ fn kiro_logo_and_point_details_fit_the_card(){
     let reset=Some((chrono::Local::now()+chrono::Duration::days(20)).timestamp());
     h.app.quota_event(Event{id:"kiro".into(),result:Ok(Snapshot{kiro:kiro_snapshot(904.09,1000.0).kiro,plan:"KIRO PRO".into(),at:chrono::Utc::now().timestamp(),
         windows:vec![Window{label:"月度额度".into(),seconds:None,remaining:90.4,reset,amount:Some(Amount::new(904.09,1000.0))}],..Default::default()})});
-    h.app.show_page(6);h.hover(H::local(300.0,60.0),1.0);
-    let center=H::local(103.0,105.0);
+    h.app.show_page(6);h.hover(h.page(300.0,60.0),1.0);
+    let center=h.page(103.0,105.0);
     let inner=h.shapes.iter().filter_map(|shape|match &shape.shape{
         egui::Shape::Circle(circle) if circle.center.distance(center)<0.5 && circle.radius>15.0 && circle.stroke.width>0.0=>Some(circle.radius-circle.stroke.width/2.0),
         egui::Shape::Path(path) if path.points.len()>2 && path.stroke.width>0.0=>{let radius=path.points[0].distance(center);((15.0..35.0).contains(&radius) && path.points.iter().all(|point|(point.distance(center)-radius).abs()<0.5)).then_some(radius-path.stroke.width/2.0)},
@@ -2917,20 +2923,20 @@ fn workbuddy_limit_record_shows_on_the_card_and_prefills_the_editor(){
     h.app.quota_event(Event{id:id.clone(),result:crate::quota::parse(Provider::WorkBuddy,&serde_json::json!({"code":0,"data":{"Packages":[{"CycleRemainCapacity":"2000"}],"CreditGroups":[{"Kind":"plan_base","CycleRemainCapacity":"2000"}],"SubscriptionPackageName":"体验版"}}))});
     h.app.quota.config.selected=id.clone();
     h.app.show_page(6);
-    h.hover(H::local(300.0,60.0),1.0);
+    h.hover(h.page(300.0,60.0),1.0);
     let texts=h.shapes.iter().filter_map(|s|if let egui::Shape::Text(t)=&s.shape{Some(t.galley.text())}else{None}).collect::<Vec<_>>();
     assert!(texts.contains(&"记录限流"),"没记录时卡片上应有「记录限流」入口");
     assert!(texts.iter().any(|t|t.contains("套餐")),"没记录时最后一行仍是积分构成");
     // 点这个入口应该直接打开记录小窗（按卡片的局部坐标点按钮中心）。
-    h.click(H::local(309.5,96.0));
+    h.click(h.page(309.5,96.0));
     assert!(h.app.quota.limit_editor.is_some(),"点「记录限流」应打开记录小窗");
-    h.app.quota.limit_editor=None;h.app.settings_open=false;h.app.show_page(6);h.hover(H::local(300.0,60.0),0.3);
+    h.app.quota.limit_editor=None;h.app.settings_open=false;h.app.show_page(6);h.hover(h.page(300.0,60.0),0.3);
 
     // 手动记一条二十分钟后恢复的限流。
     let now=chrono::Local::now();
     let reset_at=(now+chrono::Duration::minutes(20)).timestamp();
     h.app.quota.limits.upsert(crate::quota_limit::Limit{account:id.clone(),alias:"WorkBuddy".into(),model:"Hy4 flash".into(),reset_at,created_at:now.timestamp(),notified:false});
-    h.hover(H::local(300.0,60.0),0.5);
+    h.hover(h.page(300.0,60.0),0.5);
     let texts=h.shapes.iter().filter_map(|s|if let egui::Shape::Text(t)=&s.shape{Some(t.galley.text())}else{None}).collect::<Vec<_>>();
     assert!(texts.iter().any(|t|t.contains("Hy4 flash 限流中")),"卡片应说明哪个模型在限流：{texts:?}");
     assert!(texts.iter().any(|t|t.contains("恢复")&&t.contains("分钟")),"卡片应显示还有多久恢复：{texts:?}");
@@ -2938,7 +2944,8 @@ fn workbuddy_limit_record_shows_on_the_card_and_prefills_the_editor(){
 
     if let Some(dest)=std::env::var_os("DAOZAI_WB_LIMIT_PREVIEW_DIR"){
         let dest=std::path::PathBuf::from(dest);std::fs::create_dir_all(&dest).unwrap();let mut raster=feature_raster();
-        shoot_feature(&mut h,&mut raster,&dest,"workbuddy-limit",90,Some(H::local(300.0,60.0)),"2026-11-17");
+        let cursor=h.page(300.0,60.0);
+        shoot_feature(&mut h,&mut raster,&dest,"workbuddy-limit",90,Some(cursor),"2026-11-17");
     }
 
     // 打开小窗：模型沿用这条记录，时刻回填成能直接改的完整写法。
@@ -3211,11 +3218,11 @@ fn alphabetic_mail_codes_reach_the_card_without_changing_case() {
         let code=crate::mail::code_of(&parsed);
         assert_eq!(code.as_deref(),Some(value));
         h.app.mail_event(crate::mail::Event::Mail{new:true,item:crate::mail::Item{html:String::new().into(),received_unix:None,account:"test@qq.com".into(),from:"Example".into(),subject:parsed.subject.clone(),time:"09:41".into(),code,summary:crate::mail::body_of(&parsed).into(),links:vec![],meeting:None,uid:43}});
-        h.app.show_page(5);h.hover(H::local(300.0,70.0),1.0);
+        h.app.show_page(5);h.hover(h.page(300.0,70.0),1.0);
         let text=h.shapes.iter().find_map(|s|match &s.shape {egui::Shape::Text(t) if t.galley.text()==value=>Some(t),_=>None}).expect("字母验证码应出现在大卡上");
         assert!(text.galley.size().x<=120.5,"最长字母码不能挤入邮件列表：{}",text.galley.size().x);
         if value=="AbCdEf"{assert!(text.galley.job.sections.iter().any(|s|s.format.font_id.size>=23.0));}
-        h.cmds.clear();h.click(H::local(60.0,70.0));
+        h.cmds.clear();h.click(h.page(60.0,70.0));
         assert!(h.cmds.iter().any(|c|matches!(c,crate::app::Cmd::Copy(copied) if copied==value)));
         h.t+=61.0;h.frame(vec![]);
         assert!(!h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==value)));
@@ -3235,9 +3242,9 @@ fn regression_microsoft_traditional_mail_creates_code_card() {
         let code=crate::mail::code_of(&parsed);
         assert_eq!(code.as_deref(),Some("431872"),"{kind} 邮件应提取出验证码");
         h.app.mail_event(crate::mail::Event::Mail{new:true,item:crate::mail::Item{html:String::new().into(),received_unix:None,account:"test@qq.com".into(),from:parsed.from.clone(),subject:parsed.subject.clone(),time:"08:59".into(),code,summary:crate::mail::body_of(&parsed).into(),links:vec![],meeting:None,uid:42}});
-        h.app.show_page(5);h.hover(H::local(300.0,70.0),1.0);
+        h.app.show_page(5);h.hover(h.page(300.0,70.0),1.0);
         assert!(h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()=="431872"&&t.galley.job.sections.iter().any(|s|s.format.font_id.size>=23.0))),"新收到的繁体验证码应出现在大卡里");
-        h.cmds.clear();h.click(H::local(60.0,70.0));
+        h.cmds.clear();h.click(h.page(60.0,70.0));
         assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Copy(value) if value=="431872")),"大卡应支持点击复制");
         h.t+=61.0;h.frame(vec![]);
         assert!(!h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()=="431872")),"繁体验证码同样应按隐私设置自动隐藏");
@@ -3271,8 +3278,8 @@ fn mail_page_shows_code_and_copies_on_click() {
     assert!(h.app.alerts.iter().any(|a|a.title=="新邮件"&&a.page==5),"新邮件应进入通知队列，不能只有收起时才可见的铃铛");
     h.app.show_page(5);
     h.hover(Pos2::new(WIN_W / 2.0, 12.0), 0.6);
-    h.hover(H::local(300.0, 60.0), 0.4);
-    h.click(H::local(60.0, 70.0));
+    h.hover(h.page(300.0, 60.0), 0.4);
+    h.click(h.page(60.0, 70.0));
     assert!(
         h.cmds.iter().any(|c| matches!(c, crate::app::Cmd::Copy(t) if t == "482913")),
         "点验证码应复制: {:?}",
@@ -3305,11 +3312,11 @@ fn mail_row_opens_summary_and_back_returns() {
     });
     h.app.show_page(5);
     h.hover(Pos2::new(WIN_W / 2.0, 12.0), 0.6);
-    h.hover(H::local(300.0, 50.0), 0.4);
-    h.click(H::local(300.0, 50.0));
+    h.hover(h.page(300.0, 70.0), 0.4);
+    h.click(h.page(300.0, 70.0));
     assert_eq!(h.app.mail.open_uid, Some(("a@qq.com".to_string(), 42)), "点邮件行应展开摘要");
-    h.hover(H::local(350.0, 48.0), 0.4);
-    h.click(H::local(350.0, 48.0));
+    h.hover(h.page(350.0, 48.0), 0.4);
+    h.click(h.page(350.0, 48.0));
     assert_eq!(h.app.mail.open_uid, None, "点返回应回到列表");
 }
 
@@ -3318,14 +3325,14 @@ fn empty_todo_draft_can_be_cancelled_by_clicking_elsewhere(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     for text in ["","   "]{
         let mut h=H::new();let mut r=feature_raster();h.app.todos.items=vec![crate::model::TodoItem{text:"保留任务".into(),due:None,done_on:None,reminded:false,..Default::default()}];h.app.todos.save();
-        h.app.show_page(4);h.hover(H::local(300.0,60.0),1.0);h.click(H::local(70.0,109.0));
+        h.app.show_page(4);h.hover(h.page(300.0,60.0),1.0);h.click(h.page(70.0,109.0));
         assert!(h.app.adding,"点击添加后应保留空白输入框");
         if !text.is_empty(){h.frame(vec![egui::Event::Text(text.into())]);}
-        h.cmds.clear();h.click(H::local(65.0,60.0));
+        h.cmds.clear();h.click(h.page(65.0,60.0));
         assert!(!h.app.is_editing(),"空白草稿点击岛内其他位置应退出");
         assert!(h.app.buf.is_empty());assert_eq!(h.app.todos.items.len(),1);assert_eq!(h.app.todos.items[0].text,"保留任务");
         assert_eq!(crate::model::TodoList::load().items.len(),1,"不能保存空白待办");
-        h.hover(H::local(65.0,60.0),0.3);
+        h.hover(h.page(65.0,60.0),0.3);
         assert!(!h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Focus)),"取消后不能反复激活窗口");
     }
 }
@@ -3333,7 +3340,7 @@ fn empty_todo_draft_can_be_cancelled_by_clicking_elsewhere(){
 #[test]
 fn todo_ime_first_backspace_keeps_committed_text(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    h.app.show_page(4);h.hover(H::local(300.0,60.0),1.0);h.click(H::local(70.0,109.0));
+    h.app.show_page(4);h.hover(h.page(300.0,60.0),1.0);h.click(h.page(70.0,109.0));
     h.frame(vec![egui::Event::Text("保留文字".into())]);
     h.frame(vec![egui::Event::Key{key:egui::Key::Backspace,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()},egui::Event::Ime(egui::ImeEvent::Enabled)]);
     assert_eq!(h.app.buf,"保留文字","开始组合输入的同一帧，退格只能交给输入法");
@@ -3345,7 +3352,7 @@ fn todo_ime_first_backspace_keeps_committed_text(){
 #[test]
 fn todo_ime_focus_change_preserves_empty_draft(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    h.app.show_page(4);h.hover(H::local(300.0,60.0),1.0);h.click(H::local(70.0,109.0));h.cmds.clear();
+    h.app.show_page(4);h.hover(h.page(300.0,60.0),1.0);h.click(h.page(70.0,109.0));h.cmds.clear();
     h.frame(vec![egui::Event::Ime(egui::ImeEvent::Enabled),egui::Event::WindowFocused(false)]);
     assert!(h.app.adding,"输入法候选窗口造成的失焦不能取消空白待办");
     assert!(h.app.open);
@@ -3361,7 +3368,7 @@ fn todo_ime_focus_change_preserves_empty_draft(){
 fn todo_ime_confirmation_does_not_submit_or_cancel_the_draft(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     for key in [egui::Key::Enter,egui::Key::Escape]{
-        let mut h=H::new();h.app.show_page(4);h.hover(H::local(300.0,60.0),1.0);h.click(H::local(70.0,109.0));
+        let mut h=H::new();h.app.show_page(4);h.hover(h.page(300.0,60.0),1.0);h.click(h.page(70.0,109.0));
         h.frame(vec![egui::Event::Ime(egui::ImeEvent::Enabled)]);
         h.frame(vec![egui::Event::Key{key,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()},egui::Event::Ime(egui::ImeEvent::Commit("中文".into())),egui::Event::Ime(egui::ImeEvent::Disabled)]);
         assert!(h.app.adding,"输入法确认或取消候选不能同时结束待办编辑");
@@ -3375,7 +3382,7 @@ fn todo_ime_confirmation_does_not_submit_or_cancel_the_draft(){
 #[test]
 fn todo_ime_candidate_closing_does_not_discard_the_empty_draft(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    h.app.show_page(4);h.hover(H::local(300.0,60.0),1.0);h.click(H::local(70.0,109.0));
+    h.app.show_page(4);h.hover(h.page(300.0,60.0),1.0);h.click(h.page(70.0,109.0));
     h.frame(vec![egui::Event::Ime(egui::ImeEvent::Enabled)]);
     h.frame(vec![egui::Event::Ime(egui::ImeEvent::Disabled),egui::Event::WindowFocused(false)]);
     assert!(h.app.adding,"关闭输入法候选窗口的同一帧不能取消空白草稿");
@@ -3393,7 +3400,7 @@ fn todo_ime_event_variants_preserve_mixed_text_and_resume_plain_input(){
         ("取消候选",vec![vec![egui::ImeEvent::Enabled,egui::ImeEvent::Preedit("pin".into())],vec![egui::ImeEvent::Preedit(String::new()),egui::ImeEvent::Disabled]],""),
     ];
     for (name,frames,expected) in cases {
-        let mut h=H::new();h.app.show_page(4);h.hover(H::local(300.0,60.0),1.0);h.click(H::local(70.0,109.0));
+        let mut h=H::new();h.app.show_page(4);h.hover(h.page(300.0,60.0),1.0);h.click(h.page(70.0,109.0));
         h.frame(vec![egui::Event::Text("中文 ABC ".into())]);
         for events in frames {h.frame(events.into_iter().map(egui::Event::Ime).collect());}
         assert_eq!(h.app.buf,format!("中文 ABC {expected}"),"事件模式：{name}");
@@ -3419,11 +3426,11 @@ fn blank_todo_draft_closes_when_window_focus_is_lost(){
 #[test]
 fn todo_input_requests_window_focus_once_and_preserves_typed_drafts(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    h.app.show_page(4);h.hover(H::local(300.0,60.0),1.0);h.cmds.clear();h.click(H::local(70.0,109.0));
+    h.app.show_page(4);h.hover(h.page(300.0,60.0),1.0);h.cmds.clear();h.click(h.page(70.0,109.0));
     assert_eq!(h.cmds.iter().filter(|cmd|matches!(cmd,crate::app::Cmd::Focus)).count(),1,"新建时只应请求一次窗口焦点");
-    h.click(H::local(280.0,46.0));assert!(h.app.adding,"点击输入框不能取消草稿");
+    h.click(h.page(280.0,46.0));assert!(h.app.adding,"点击输入框不能取消草稿");
     h.frame(vec![egui::Event::Text("尚未保存的内容".into())]);h.cmds.clear();
-    h.click(H::local(65.0,60.0));h.frame(vec![egui::Event::WindowFocused(false)]);
+    h.click(h.page(65.0,60.0));h.frame(vec![egui::Event::WindowFocused(false)]);
     for _ in 0..20{h.frame(vec![]);}
     assert!(h.app.adding);assert_eq!(h.app.buf,"尚未保存的内容");assert!(h.app.todos.items.is_empty());
     assert!(!h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Focus)),"已有内容失焦后应保留草稿，不能抢回焦点");
@@ -3433,7 +3440,7 @@ fn todo_input_requests_window_focus_once_and_preserves_typed_drafts(){
 fn switching_apps_cancels_only_empty_new_todos(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     for text in ["","   ","保留未提交的内容"]{
-        let mut h=H::new();h.app.show_page(4);h.hover(H::local(300.0,60.0),1.0);h.click(H::local(70.0,109.0));
+        let mut h=H::new();h.app.show_page(4);h.hover(h.page(300.0,60.0),1.0);h.click(h.page(70.0,109.0));
         if !text.is_empty(){h.frame(vec![egui::Event::Text(text.into())]);}
         h.cmds.clear();h.app.foreground_changed();h.frame(vec![]);
         assert_eq!(h.app.adding,!text.trim().is_empty());
@@ -3449,19 +3456,19 @@ fn drink_adds_water_and_todo_can_be_added() {
     let mut h = H::new();
     h.hover(Pos2::new(WIN_W / 2.0, 12.0), 1.0);
     h.app.go(2, 1.0);
-    h.hover(H::local(300.0, 60.0), 0.8);
-    h.click(H::local(70.0, 110.0));
+    h.hover(h.page(300.0, 60.0), 0.8);
+    h.click(h.page(70.0, 110.0));
     assert_eq!(h.app.water.drunk_ml, 250);
     assert_eq!(h.app.water.hours[9], 250);
 
     h.app.go(4, 1.0);
-    h.hover(H::local(300.0, 60.0), 0.8);
-    h.click(H::local(70.0, 109.0));
+    h.hover(h.page(300.0, 60.0), 0.8);
+    h.click(h.page(70.0, 109.0));
     assert!(h.app.adding);
-    h.hover(H::local(300.0, 60.0), 0.4);
+    h.hover(h.page(300.0, 60.0), 0.4);
     h.frame(vec![egui::Event::Text("写周报".into())]);
     h.frame(vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
-    h.hover(H::local(300.0, 60.0), 0.1);
+    h.hover(h.page(300.0, 60.0), 0.1);
     assert_eq!(h.app.todos.items.first().map(|t| t.text.as_str()), Some("写周报"));
     assert!(!h.app.adding);
 }
@@ -3482,8 +3489,8 @@ fn timer_counts_elapsed_time_after_sleep() {
 fn shelf_remove_keeps_original_file() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     let file=crate::model::config_dir().join("保留文件.txt");std::fs::create_dir_all(file.parent().unwrap()).unwrap();std::fs::write(&file,"内容").unwrap();
-    h.app.shelf.add(&file).unwrap();h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.app.go(3,1.0);h.hover(H::local(300.0,60.0),0.8);
-    h.click(H::local(233.0,39.0));assert!(h.app.shelf.items.is_empty());assert!(file.exists());assert!(crate::model::Shelf::load().items.is_empty());
+    h.app.shelf.add(&file).unwrap();h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.app.go(3,1.0);h.hover(h.page(300.0,60.0),0.8);
+    h.click(h.page(233.0,39.0));assert!(h.app.shelf.items.is_empty());assert!(file.exists());assert!(crate::model::Shelf::load().items.is_empty());
 }
 
 #[test]
@@ -3521,9 +3528,9 @@ fn reminders_are_visible_while_collapsed_and_can_be_disabled(){
 }
 #[test]
 fn water_serving_and_undo_are_consistent(){
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.app.go(2,1.0);h.hover(H::local(300.0,60.0),0.8);
-    h.app.settings.serving_ml=350;h.click(H::local(70.0,110.0));assert_eq!(h.app.water.drunk_ml,350);assert_eq!(h.app.water.hours[9],350);
-    h.click(H::local(191.0,110.0));assert_eq!(h.app.water.drunk_ml,0);assert_eq!(h.app.water.hours[9],0);
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.app.go(2,1.0);h.hover(h.page(300.0,60.0),0.8);
+    h.app.settings.serving_ml=350;h.click(h.page(70.0,110.0));assert_eq!(h.app.water.drunk_ml,350);assert_eq!(h.app.water.hours[9],350);
+    h.click(h.page(191.0,110.0));assert_eq!(h.app.water.drunk_ml,0);assert_eq!(h.app.water.hours[9],0);
 }
 #[test]
 fn mascot_rest_and_focus_have_distinct_states(){
@@ -3668,9 +3675,9 @@ fn mascot_reacts_to_music_and_respects_focus(){
 fn mascot_keeps_task_celebration_until_panel_closes(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.frame(vec![]);
     h.app.todos.items.push(crate::model::TodoItem{text:"完成测试任务".into(),done_on:None,due:None,reminded:false,..Default::default()});
-    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.app.go(4,1.0);h.hover(H::local(300.0,60.0),1.0);h.click(H::local(250.0,47.0));
+    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.app.go(4,1.0);h.hover(h.page(300.0,60.0),1.0);h.click(h.page(250.0,47.0));
     assert!(h.app.todos.items[0].done_on.is_some());
-    h.hover(H::local(300.0,60.0),4.0);assert_eq!(format!("{:?}",h.app.pet_state()),"Happy");
+    h.hover(h.page(300.0,60.0),4.0);assert_eq!(format!("{:?}",h.app.pet_state()),"Happy");
     h.cursor=None;for _ in 0..240 {h.frame(vec![]);}
     assert_eq!(format!("{:?}",h.app.pet_state()),"Awake");
 }
@@ -3918,13 +3925,13 @@ fn minimal_takes_precedence_over_mascot(){
 #[test]
 fn water_settings_are_in_the_island_and_editable(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
-    h.app.go(2,1.0);h.hover(H::local(300.0,60.0),0.8);h.click(H::local(145.0,110.0));assert_eq!(h.app.page,2);assert_eq!(h.app.subpage,Some(2));assert_eq!(h.app.settings_category,1);
-    h.hover(H::local(300.0,60.0),0.8);h.click(H::local(357.0,69.0));assert_eq!(h.app.settings.serving_ml,300);
+    h.app.go(2,1.0);h.hover(h.page(300.0,60.0),0.8);h.click(h.page(145.0,110.0));assert_eq!(h.app.page,2);assert_eq!(h.app.subpage,Some(2));assert_eq!(h.app.settings_category,1);
+    h.hover(h.page(300.0,60.0),0.8);h.click(h.page(357.0,69.0));assert_eq!(h.app.settings.serving_ml,300);
     // 标题旁的切换在设置子页同样可用：切到久坐后第一行就是久坐时长，最后一行时段两边共用。
-    h.click(H::local(136.0,19.0));assert!(h.app.sit_mode);for _ in 0..40{h.frame(vec![]);}
-    h.hover(H::local(300.0,60.0),0.3);h.click(H::local(357.0,47.0));assert_eq!(h.app.settings.sit_minutes,65);
-    h.hover(H::local(300.0,60.0),0.3);h.click(H::local(357.0,113.0));assert!(h.app.health_time,"最后一行进入提醒时段二级页");
-    let end=h.app.settings.water_end;h.hover(H::local(300.0,60.0),0.3);h.click(H::local(357.0,47.0));assert_eq!(h.app.settings.water_end,(end+1)%24);
+    h.click(h.page(136.0,19.0));assert!(h.app.sit_mode);for _ in 0..40{h.frame(vec![]);}
+    h.hover(h.page(300.0,60.0),0.3);h.click(h.page(357.0,47.0));assert_eq!(h.app.settings.sit_minutes,65);
+    h.hover(h.page(300.0,60.0),0.3);h.click(h.page(357.0,113.0));assert!(h.app.health_time,"最后一行进入提醒时段二级页");
+    let end=h.app.settings.water_end;h.hover(h.page(300.0,60.0),0.3);h.click(h.page(357.0,47.0));assert_eq!(h.app.settings.water_end,(end+1)%24);
 }
 #[test]
 fn lunch_break_silences_water_and_sit_reminders(){
@@ -3945,10 +3952,10 @@ fn lunch_break_silences_water_and_sit_reminders(){
 fn health_time_subpage_edits_lunch_and_backs_out_one_level(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
     h.app.open_settings_category(1);for _ in 0..30{h.frame(vec![]);}
-    h.hover(H::local(300.0,60.0),0.3);h.click(H::local(200.0,113.0));assert!(h.app.health_time,"点提醒时段行进入二级页");
-    let start=h.app.settings.lunch_start;h.hover(H::local(300.0,60.0),0.3);h.click(H::local(225.0,91.0));assert_eq!(h.app.settings.lunch_start,start+15);
-    h.hover(H::local(300.0,60.0),0.3);h.click(H::local(353.0,69.0));assert!(!h.app.settings.lunch_rest,"午休开关可关闭");
-    h.hover(H::local(300.0,60.0),0.3);h.click(H::local(20.0,18.0));assert!(!h.app.health_time);assert_eq!(h.app.subpage,Some(2),"返回先回到健康提醒设置");
+    h.hover(h.page(300.0,60.0),0.3);h.click(h.page(200.0,113.0));assert!(h.app.health_time,"点提醒时段行进入二级页");
+    let start=h.app.settings.lunch_start;h.hover(h.page(300.0,60.0),0.3);h.click(h.page(225.0,91.0));assert_eq!(h.app.settings.lunch_start,start+15);
+    h.hover(h.page(300.0,60.0),0.3);h.click(h.page(353.0,69.0));assert!(!h.app.settings.lunch_rest,"午休开关可关闭");
+    h.hover(h.page(300.0,60.0),0.3);h.click(h.page(20.0,18.0));assert!(!h.app.health_time);assert_eq!(h.app.subpage,Some(2),"返回先回到健康提醒设置");
 }
 #[test]
 fn sit_reminder_fires_after_continuous_use_snoozes_and_resets_when_away(){
@@ -3991,14 +3998,14 @@ fn sit_notice_and_page_buttons_reset_the_timer(){
     h.click_text("起身了");assert!(h.app.notice.is_none());assert_eq!(h.app.sat_minutes(),0);assert_eq!(h.app.water.drunk_ml,0);
     // 健康页：点「久坐」分段切换，同一位置的主按钮变成「起身了」、开关管久坐；点「喝水」切回
     h.app.sit_start=h.t-30.0*60.0;
-    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.app.go(2,1.0);h.hover(H::local(300.0,60.0),0.8);
-    h.click(H::local(124.0,22.0));assert!(h.app.sit_mode);h.hover(H::local(300.0,90.0),0.8);
-    h.click(H::local(70.0,110.0));assert_eq!(h.app.sat_minutes(),0);assert_eq!(h.app.water.drunk_ml,0);
+    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.app.go(2,1.0);h.hover(h.page(300.0,60.0),0.8);
+    h.click(h.page(124.0,22.0));assert!(h.app.sit_mode);h.hover(h.page(300.0,90.0),0.8);
+    h.click(h.page(70.0,110.0));assert_eq!(h.app.sat_minutes(),0);assert_eq!(h.app.water.drunk_ml,0);
     let water_remind=h.app.water.remind;
-    h.click(H::local(179.0,46.0));assert!(!h.app.settings.sit_remind);assert_eq!(h.app.water.remind,water_remind,"久坐模式的开关只管久坐");
+    h.click(h.page(179.0,46.0));assert!(!h.app.settings.sit_remind);assert_eq!(h.app.water.remind,water_remind,"久坐模式的开关只管久坐");
     assert!(!crate::model::Settings::load().sit_remind,"重新加载后应保留久坐开关");
-    h.click(H::local(97.0,22.0));assert!(!h.app.sit_mode);h.hover(H::local(300.0,90.0),0.8);
-    h.click(H::local(70.0,110.0));assert_eq!(h.app.water.drunk_ml,250,"回到喝水后按钮可用");
+    h.click(h.page(97.0,22.0));assert!(!h.app.sit_mode);h.hover(h.page(300.0,90.0),0.8);
+    h.click(h.page(70.0,110.0));assert_eq!(h.app.water.drunk_ml,250,"回到喝水后按钮可用");
 }
 #[test]
 fn water_notice_buttons_work_without_opening_panel(){
@@ -4051,8 +4058,8 @@ fn todo_edit_choice_reaches_scrolled_items_and_cancels_without_changes(){
 
 #[test]
 fn todo_completed_reordering_does_not_complete_the_next_item_on_a_double_click(){
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.app.todos.items=["任务甲","任务乙","任务丙"].into_iter().map(crate::model::TodoItem::new).collect();h.app.show_page(4);h.hover(H::local(300.0,60.0),1.0);
-    let point=H::local(212.0,46.0);h.click(point);h.frame(vec![]);h.click(point);h.frame(vec![]);
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.app.todos.items=["任务甲","任务乙","任务丙"].into_iter().map(crate::model::TodoItem::new).collect();h.app.show_page(4);h.hover(h.page(300.0,60.0),1.0);
+    let point=h.page(212.0,46.0);h.click(point);h.frame(vec![]);h.click(point);h.frame(vec![]);
     assert!(h.app.todos.items[0].done_on.is_some());assert!(h.app.todos.items[1].done_on.is_none(),"首项下移后，快速连点不能误完成下一项");
     h.click_text("任务甲");h.frame(vec![]);assert!(h.app.todos.items.iter().all(|t|t.done_on.is_none()));assert_eq!(h.app.todos.display_order("2026-10-28"),vec![0,1,2]);
 }
@@ -4084,8 +4091,8 @@ fn todo_edit_choice_gallery(){
 #[test]
 fn task_editor_saves_and_cancels_inside_island(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
-    h.app.todos.items.push(crate::model::TodoItem{text:"准备会议".into(),done_on:None,due:None,reminded:false,..Default::default()});h.app.go(4,1.0);h.hover(H::local(300.0,60.0),0.8);h.app.open_task_dialog(0);
-    h.hover(H::local(300.0,60.0),0.2);assert!(h.app.is_editing());h.click(H::local(326.0,110.0));assert!(!h.app.is_editing());assert_eq!(h.app.todos.items[0].text,"准备会议");
+    h.app.todos.items.push(crate::model::TodoItem{text:"准备会议".into(),done_on:None,due:None,reminded:false,..Default::default()});h.app.go(4,1.0);h.hover(h.page(300.0,60.0),0.8);h.app.open_task_dialog(0);
+    h.hover(h.page(300.0,60.0),0.2);assert!(h.app.is_editing());h.click(h.page(326.0,110.0));assert!(!h.app.is_editing());assert_eq!(h.app.todos.items[0].text,"准备会议");
     h.app.open_task_dialog(0);h.frame(vec![egui::Event::Key{key:egui::Key::Escape,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()}]);assert!(!h.app.is_editing());
 }
 #[test]
@@ -4098,8 +4105,8 @@ fn focus_timer_gets_room_in_the_collapsed_island(){
 #[test]
 fn switching_to_rest_waits_for_the_start_button(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.app.go(1,1.0);h.hover(H::local(260.0,70.0),1.0);
-    h.click(H::local(296.0,106.5));
+    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.app.go(1,1.0);h.hover(h.page(260.0,70.0),1.0);
+    h.click(h.page(296.0,106.5));
     assert!(h.app.pomo.phase==crate::app::Phase::Rest);
     assert!(!h.app.pomo.running,"切换阶段应等待用户点击开始");
 }
@@ -4161,22 +4168,22 @@ fn focus_page_selects_stopped_phases_and_starts_only_from_play(){
     use crate::app::Phase;
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     h.app.settings.focus_minutes=30;h.app.settings.rest_minutes=7;
-    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.app.go(1,1.0);h.hover(H::local(260.0,70.0),1.0);
+    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);h.app.go(1,1.0);h.hover(h.page(260.0,70.0),1.0);
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="休息")));
-    h.click(H::local(336.0,106.5));
+    h.click(h.page(336.0,106.5));
     assert!(h.app.pomo.phase==Phase::Rest && !h.app.pomo.running);
     assert_eq!(h.app.pomo.remaining,420.0,"休息采用设置中的时长");
-    h.click(H::local(264.0,106.5));assert!(h.app.pomo.running);
-    h.click(H::local(264.0,106.5));assert!(!h.app.pomo.running);
+    h.click(h.page(264.0,106.5));assert!(h.app.pomo.running);
+    h.click(h.page(264.0,106.5));assert!(!h.app.pomo.running);
     let paused=h.app.pomo.remaining;for _ in 0..30 {h.frame(vec![]);}assert_eq!(h.app.pomo.remaining,paused);
-    h.click(H::local(264.0,106.5));assert!(h.app.pomo.running && h.app.pomo.phase==Phase::Rest);
-    h.click(H::local(336.0,106.5));assert!(h.app.pomo.running,"点击当前阶段不重置计时");
-    h.click(H::local(192.0,106.5));assert!(h.app.pomo.phase==Phase::Focus && !h.app.pomo.running);
+    h.click(h.page(264.0,106.5));assert!(h.app.pomo.running && h.app.pomo.phase==Phase::Rest);
+    h.click(h.page(336.0,106.5));assert!(h.app.pomo.running,"点击当前阶段不重置计时");
+    h.click(h.page(192.0,106.5));assert!(h.app.pomo.phase==Phase::Focus && !h.app.pomo.running);
     assert_eq!(h.app.pomo.remaining,1800.0);
-    h.click(H::local(264.0,106.5));assert!(h.app.pomo.running);
-    h.click(H::local(336.0,106.5));assert!(h.app.pomo.phase==Phase::Rest && !h.app.pomo.running);
-    h.click(H::local(264.0,106.5));assert!(h.app.pomo.running);
-    h.click(H::local(329.0,50.0));assert!(!h.app.pomo.running && h.app.pomo.phase==Phase::Rest);
+    h.click(h.page(264.0,106.5));assert!(h.app.pomo.running);
+    h.click(h.page(336.0,106.5));assert!(h.app.pomo.phase==Phase::Rest && !h.app.pomo.running);
+    h.click(h.page(264.0,106.5));assert!(h.app.pomo.running);
+    h.click(h.page(329.0,50.0));assert!(!h.app.pomo.running && h.app.pomo.phase==Phase::Rest);
     assert_eq!(h.app.pomo.remaining,420.0,"重置应保留休息阶段");
 }
 
@@ -4259,7 +4266,7 @@ fn fluid_music_seek_draws_solid_played_segment(){
         h.media=crate::smtc::NowPlaying{title:"Track".into(),artist:"Artist".into(),position:30.0,duration:120.0,..Default::default()};
         h.hover(Pos2::new(WIN_W/2.0,12.0),1.2);
         let (x,w,y)=if lyrics{(44.0,176.0,82.0)}else{(96.0,221.0,92.6)};
-        let start=H::local(x,y);
+        let start=h.page(x,y);
         assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Rect(r)
             if (r.rect.left()-start.x).abs()<1.0 && (r.rect.center().y-start.y).abs()<1.0
             && (r.rect.width()-w*0.25).abs()<1.0 && r.fill.a()==255 && r.fill.r()>160)));
@@ -4274,10 +4281,10 @@ fn music_seek_drag_previews_and_commits_on_release(){
         h.media=crate::smtc::NowPlaying{source:source.into(),title:"Track".into(),artist:"Artist".into(),position:12.0,duration:120.0,..Default::default()};
         h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
         let (x,w,y)=if lyrics{(44.0,176.0,82.0)}else{(96.0,221.0,92.6)};
-        let press=H::local(x+w*0.1,y);h.cursor=Some(press);
+        let press=h.page(x+w*0.1,y);h.cursor=Some(press);
         h.frame(vec![egui::Event::PointerMoved(press)]);
         h.frame(vec![egui::Event::PointerButton{pos:press,button:egui::PointerButton::Primary,pressed:true,modifiers:Default::default()}]);
-        let to=H::local(x+w*0.75,y);h.cursor=Some(to);
+        let to=h.page(x+w*0.75,y);h.cursor=Some(to);
         h.frame(vec![egui::Event::PointerMoved(to)]);
         assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="01:30")),"{source} 拖动中应显示目标时间");
         assert!(!h.cmds.iter().any(|c|matches!(c,crate::app::Cmd::Media(crate::smtc::Transport::Seek(_)))),"拖动中不应反复发送跳转");
@@ -4808,20 +4815,20 @@ fn calendar_first_schedule_has_a_large_time_and_keeps_the_lower_list_scrollable(
     let start=day.and_hms_opt(10,0,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp();
     h.app.calendar.view.day=day;h.app.calendar.view.month=crate::calendar::month_start(day);h.app.calendar.view.loaded=Some(h.app.calendar.view.month);
     h.app.calendar.view.events=(0..7).map(|i|crate::mail::Meeting{ all_day:false,title:format!("会议 {i}"),start:start+i*3600,end:Some(start+i*3600+2700),at:String::new(),uid:format!("layout-{i}")}).collect();
-    h.app.open_calendar(None);h.hover(H::local(300.0,40.0),1.0);
+    h.app.open_calendar(None);h.hover(h.page(300.0,40.0),1.0);
     let text=|label:&str|h.shapes.iter().find_map(|s|match &s.shape{egui::Shape::Text(t) if t.galley.text()==label=>Some(t),_=>None}).unwrap();
     assert!(text("10:00").galley.job.sections[0].format.font_id.size>=23.0);
     assert!(text("会议 0").galley.job.sections[0].format.font_id.size>text("会议 1").galley.job.sections[0].format.font_id.size);
     assert!(text("10:45 结束").visual_bounding_rect().bottom()<text("会议 1").visual_bounding_rect().top());
-    assert!(text("会议 4").visual_bounding_rect().bottom()<H::local(0.0,205.0).y);
-    h.hover(H::local(300.0,194.0),0.25);h.wheel(-40.0);
+    assert!(text("会议 4").visual_bounding_rect().bottom()<h.page(0.0,205.0).y);
+    h.hover(h.page(300.0,194.0),0.25);h.wheel(-40.0);
     assert_eq!(h.app.calendar.view.first,1,"列表底部也应滚动日程");assert_eq!(h.app.page,7);
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="会议 0")),"滚动不能切换大卡片");
-    h.click(H::local(260.0,138.0));h.hover(H::local(300.0,194.0),0.2);
+    h.click(h.page(260.0,138.0));h.hover(h.page(300.0,194.0),0.2);
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="12:00" && t.galley.job.sections[0].format.font_id.size>=23.0)),"点击才切换大卡片");
     h.wheel(-40.0);
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="12:00" && t.galley.job.sections[0].format.font_id.size>=23.0)),"选中后滚动仍保持详情");
-    h.app.open_calendar(Some(h.app.calendar.view.events[6].clone()));h.hover(H::local(300.0,40.0),0.3);
+    h.app.open_calendar(Some(h.app.calendar.view.events[6].clone()));h.hover(h.page(300.0,40.0),0.3);
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="会议 6")),"提醒定位的末条日程应完整可见");
 }
 
@@ -5086,8 +5093,8 @@ fn code_copy_confirmation_stays_below_the_island_and_does_not_capture_hover() {
         h.app.mail.recent=vec![crate::mail::Item {received_unix: None, account:"a@qq.com".into(),from:"GitHub".into(),subject:"登录验证码".into(),time:"09:41".into(),code:Some("482913".into()),html: String::new().into(), summary:"请勿向他人透露验证码。".into(),links:vec![],meeting:None,uid:42}];
         for item in h.app.mail.recent.clone(){h.app.mail.privacy.observe(&item,true,h.app.t,chrono::Utc::now().timestamp());}
         if detail {h.app.mail.open_uid=Some(("a@qq.com".into(),42));}
-        h.app.show_page(5);h.hover(H::local(300.0,60.0),4.2);
-        let copy=H::local(80.0,if detail{212.0}else{70.0});
+        h.app.show_page(5);h.hover(h.page(300.0,60.0),4.2);
+        let copy=h.page(80.0,if detail{212.0}else{70.0});
         h.click(copy);h.hover(copy,0.35);
         let confirmation=|h:&H|h.shapes.iter().find_map(|shape|match &shape.shape {
             egui::Shape::Text(text) if text.galley.text()=="验证码已复制"=>Some(text.visual_bounding_rect()),_=>None,
@@ -5109,8 +5116,8 @@ fn code_copy_confirmation_stays_below_the_island_and_does_not_capture_hover() {
 fn adding_a_todo_saves_content_then_offers_an_optional_reminder() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     for remind in [false,true] {
-        let mut h=H::new();h.app.show_page(4);h.hover(H::local(300.0,60.0),1.0);
-        h.click(H::local(70.0,109.0));h.frame(vec![egui::Event::Text("提交产品方案".into())]);
+        let mut h=H::new();h.app.show_page(4);h.hover(h.page(300.0,60.0),1.0);
+        h.click(h.page(70.0,109.0));h.frame(vec![egui::Event::Text("提交产品方案".into())]);
         h.frame(vec![egui::Event::Key{key:egui::Key::Enter,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()}]);
         assert_eq!(h.app.todos.items[0].text,"提交产品方案");
         assert!(h.app.todos.items[0].due.is_none());
@@ -5119,7 +5126,7 @@ fn adding_a_todo_saves_content_then_offers_an_optional_reminder() {
         h.frame(vec![egui::Event::Key{key:egui::Key::Enter,physical_key:None,pressed:false,repeat:false,modifiers:Default::default()}]);
         if remind {
             let initial=chrono::NaiveDateTime::parse_from_str(&h.app.task_dialog.as_ref().unwrap().picker.due(),"%Y-%m-%d %H:%M").unwrap();
-            h.hover(H::local(235.0,77.0),0.4);h.wheel(-40.0);h.picker_click("完成");
+            h.hover(h.page(235.0,77.0),0.4);h.wheel(-40.0);h.picker_click("完成");
             let expected=(initial+chrono::Duration::days(1)).format("%Y-%m-%d %H:%M").to_string();
             assert_eq!(h.app.todos.items[0].due.as_deref(),Some(expected.as_str()));
         }else{h.picker_click("暂不提醒");assert!(h.app.todos.items[0].due.is_none());}
@@ -5133,7 +5140,7 @@ fn adding_a_todo_saves_content_then_offers_an_optional_reminder() {
 fn todo_clock_button_sets_a_reminder_without_completing_the_task() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     h.app.todos.items=vec![crate::model::TodoItem{text:"已有任务".into(),done_on:None,due:None,reminded:false,..Default::default()}];
-    h.app.show_page(4);h.hover(H::local(300.0,60.0),1.0);h.click(H::local(343.0,46.0));
+    h.app.show_page(4);h.hover(h.page(300.0,60.0),1.0);h.click(h.page(343.0,46.0));
     assert!(h.app.task_dialog.is_some(),"每项待办应有可见的提醒入口");
     assert!(h.app.todos.items[0].done_on.is_none(),"时钟入口不能同时勾选任务");
     h.frame(vec![egui::Event::Key{key:egui::Key::Escape,physical_key:None,pressed:true,repeat:false,modifiers:Default::default()}]);
@@ -5145,12 +5152,12 @@ fn mail_details_show_the_receiving_account_when_two_accounts_share_a_uid() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     h.app.mail.accounts=vec![crate::mail::Account {custom: None, email:"first@qq.com".into(),provider:crate::mail::Provider::Qq,enabled:true},crate::mail::Account {custom: None, email:"work@icloud.com".into(),provider:crate::mail::Provider::ICloud,enabled:true}];
     h.app.mail.recent=["first@qq.com","work@icloud.com"].into_iter().map(|account|crate::mail::Item {received_unix: None, account:account.into(),from:"产品团队".into(),subject:"评审安排".into(),time:"09:41".into(),code:None,html: String::new().into(), summary:"请查看会议安排。".into(),links:vec![],meeting:None,uid:42}).collect();
-    h.app.show_page(5);h.hover(H::local(300.0,60.0),1.0);
+    h.app.show_page(5);h.hover(h.page(300.0,60.0),1.0);
     for (row,account) in ["first@qq.com","work@icloud.com"].into_iter().enumerate(){
-        h.hover(H::local(280.0,64.0+row as f32*21.5),0.6);h.click(H::local(280.0,64.0+row as f32*21.5));h.hover(H::local(300.0,90.0),0.1);
+        h.hover(h.page(280.0,64.0+row as f32*21.5),0.6);h.click(h.page(280.0,64.0+row as f32*21.5));h.hover(h.page(300.0,90.0),0.1);
         assert_eq!(h.app.mail.open_uid,Some((account.into(),42)));
         assert!(h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(text)if text.galley.text()==format!("收件邮箱：{account}"))),"详情必须明确标出这封邮件所属的收件邮箱");
-        h.click(H::local(350.0,48.0));
+        h.click(h.page(350.0,48.0));
     }
 }
 
@@ -5171,10 +5178,10 @@ fn scrolling_mail_details_keeps_the_current_message_open() {
 fn todo_reminder_picker_is_embedded_in_the_island(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     h.app.todos.items=vec![crate::model::TodoItem{text:"准备会议".into(),done_on:None,due:None,reminded:false,..Default::default()}];
-    h.app.show_page(4);h.hover(H::local(300.0,60.0),1.0);
+    h.app.show_page(4);h.hover(h.page(300.0,60.0),1.0);
     h.ctx.set_embed_viewports(false);
     egui::Context::set_immediate_viewport_renderer(|_,_|panic!("待办提醒必须在岛内选择，不能创建独立窗口"));
-    h.click(H::local(343.0,46.0));
+    h.click(h.page(343.0,46.0));
     for _ in 0..90 {h.frame(vec![]);}
     assert_eq!(h.app.expanded_height(),PH,"右侧滚轮应保持待办页原来的高度");
     assert!(h.hit.height()<=PH+2.0,"选择时间不能撑大岛体");
@@ -5195,7 +5202,7 @@ fn reminder_wheels_select_date_hour_and_minute_without_typing(){
     let day=chrono::Local::now().date_naive()+chrono::Duration::days(2);let original=format!("{day} 09:00");
     h.app.todos.items=vec![crate::model::TodoItem{text:"准备方案".into(),due:Some(original.clone()),done_on:None,reminded:false,..Default::default()}];
     h.app.open_task_reminder(0);
-    for x in [235.0,290.0,346.0] {h.hover(H::local(x,77.0),0.4);h.wheel(-40.0);}
+    for x in [235.0,290.0,346.0] {h.hover(h.page(x,77.0),0.4);h.wheel(-40.0);}
     assert_eq!(h.app.todos.items[0].due,Some(original),"调整时不能提前写入提醒");
     h.picker_click("完成");
     let next=day+chrono::Duration::days(1);
@@ -5208,12 +5215,12 @@ fn reminder_wheels_support_clicks_and_dragging(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     let day=chrono::Local::now().date_naive()+chrono::Duration::days(2);
     h.app.todos.items=vec![crate::model::TodoItem{text:"确认方案".into(),due:Some(format!("{day} 10:30")),done_on:None,reminded:false,..Default::default()}];
-    h.app.open_task_reminder(0);h.hover(H::local(300.0,60.0),1.0);
-    h.click(H::local(346.0,96.0));h.click(H::local(290.0,58.0));
-    let start=H::local(235.0,77.0);h.cursor=Some(start);
+    h.app.open_task_reminder(0);h.hover(h.page(300.0,60.0),1.0);
+    h.click(h.page(346.0,96.0));h.click(h.page(290.0,58.0));
+    let start=h.page(235.0,77.0);h.cursor=Some(start);
     h.frame(vec![egui::Event::PointerMoved(start),egui::Event::PointerButton{pos:start,button:egui::PointerButton::Primary,pressed:true,modifiers:Default::default()}]);
-    for y in [59.0,41.0]{let point=H::local(235.0,y);h.cursor=Some(point);h.frame(vec![egui::Event::PointerMoved(point)]);}
-    let end=H::local(235.0,41.0);
+    for y in [59.0,41.0]{let point=h.page(235.0,y);h.cursor=Some(point);h.frame(vec![egui::Event::PointerMoved(point)]);}
+    let end=h.page(235.0,41.0);
     h.frame(vec![egui::Event::PointerButton{pos:end,button:egui::PointerButton::Primary,pressed:false,modifiers:Default::default()}]);
     h.picker_click("完成");
     assert_eq!(h.app.todos.items[0].due,Some(format!("{} 09:31",day+chrono::Duration::days(2))));
@@ -5225,7 +5232,7 @@ fn reminder_wheels_accumulate_small_trackpad_movements(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     let day=chrono::Local::now().date_naive()+chrono::Duration::days(2);
     h.app.todos.items=vec![crate::model::TodoItem{text:"检查进度".into(),due:Some(format!("{day} 10:30")),done_on:None,reminded:false,..Default::default()}];
-    h.app.open_task_reminder(0);h.hover(H::local(346.0,77.0),1.0);
+    h.app.open_task_reminder(0);h.hover(h.page(346.0,77.0),1.0);
     for _ in 0..80{h.wheel(-0.5);}
     h.picker_click("完成");
     assert_eq!(h.app.todos.items[0].due,Some(format!("{day} 10:31")));
@@ -5453,7 +5460,7 @@ fn remove_icons_are_centered_in_their_buttons_at_each_scale(){
     for scale in [1.0,1.25,1.5,2.0]{
         let mut h=H::new();h.ctx.set_pixels_per_point(scale);
         h.app.todos.items=["第一项","第二项","第三项"].into_iter().map(|text|crate::model::TodoItem{text:text.into(),due:None,done_on:None,reminded:false,..Default::default()}).collect();
-        h.app.show_page(4);h.hover(H::local(300.0,60.0),1.0);
+        h.app.show_page(4);h.hover(h.page(300.0,60.0),1.0);
         for i in 0..3usize{
             let button=h.ctx.read_response(egui::Id::new(("card",true,("todo-delete",i)))).unwrap().rect;
             let ink=h.shapes.iter().filter_map(|s|match &s.shape{
@@ -5464,7 +5471,7 @@ fn remove_icons_are_centered_in_their_buttons_at_each_scale(){
             assert!(ink.is_positive(),"删除按钮应有可见图案");
             assert!(ink.center().distance(button.center())<0.4,"缩放 {scale}：删除图案中心 {:?} 偏离按钮中心 {:?}",ink.center(),button.center());
         }
-        h.click(H::local(361.5,68.0));
+        h.click(h.page(361.5,68.0));
         assert_eq!(h.app.todos.items.iter().map(|t|t.text.as_str()).collect::<Vec<_>>(),["第一项","第三项"]);
         assert!(h.app.todos.items.iter().all(|t|t.done_on.is_none()),"删除入口不能同时勾选其他待办");
     }
@@ -5605,7 +5612,7 @@ fn shelf_remove_icon_stays_centered_on_hover_and_preserves_the_file(){
         let mut h=H::new();h.ctx.set_pixels_per_point(ppp);
         let path=crate::model::config_dir().join("设计说明.txt");std::fs::create_dir_all(path.parent().unwrap()).unwrap();std::fs::write(&path,"保留原文件").unwrap();
         h.app.shelf.items=vec![path.clone()];h.app.show_page(3);
-        for pointer in [H::local(300.0,60.0),H::local(233.0,39.0)]{
+        for pointer in [h.page(300.0,60.0),h.page(233.0,39.0)]{
             h.hover(pointer,1.0);
             let button=h.ctx.read_response(egui::Id::new(("card",true,("shelf-remove",&path)))).unwrap().rect;
             let ink=h.shapes.iter().filter_map(|s|match &s.shape{
@@ -5613,7 +5620,7 @@ fn shelf_remove_icon_stays_centered_on_hover_and_preserves_the_file(){
             }).fold(Rect::NOTHING,|a,b|a.union(b));
             assert!(ink.is_positive() && ink.center().distance(button.center())<0.4,"置物架移除图案应与按钮同心");
         }
-        h.click(H::local(233.0,39.0));assert!(h.app.shelf.items.is_empty());assert!(path.exists());
+        h.click(h.page(233.0,39.0));assert!(h.app.shelf.items.is_empty());assert!(path.exists());
     }
 }
 
@@ -5648,9 +5655,9 @@ fn mailbox_scroll_reaches_older_mail_without_changing_pages() {
     h.app.mail.accounts=vec![crate::mail::Account {custom: None, email:"test@qq.com".into(),provider:crate::mail::Provider::Qq,enabled:true}];
     h.app.mail.recent=(1..=8).map(|uid|crate::mail::Item {received_unix: None, account:"test@qq.com".into(),from:format!("来源 {uid}"),subject:format!("邮件 {uid}"),time:"11-03 09:41".into(),code:Some(format!("{uid:06}")),html: String::new().into(), summary:String::new().into(),links:vec![],meeting:None,uid}).collect();
     for item in h.app.mail.recent.clone(){h.app.mail.privacy.observe(&item,true,h.app.t,chrono::Utc::now().timestamp());}
-    h.app.show_page(5);h.hover(H::local(200.0,90.0),1.0);
+    h.app.show_page(5);h.hover(h.page(200.0,90.0),1.0);
     h.frame(vec![egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,delta:egui::vec2(0.0,-900.0),modifiers:Default::default()}]);
-    h.hover(H::local(200.0,90.0),0.6);
+    h.hover(h.page(200.0,90.0),0.6);
     assert_eq!(h.app.page(),5,"滚动邮箱列表不能切换页面");
     let row=h.ctx.read_response(egui::Id::new(("card",true,("mail-row",8u32,"test@qq.com")))).expect("第八封邮件应可访问");
     h.click(row.rect.center());
@@ -5702,9 +5709,9 @@ fn mailbox_large_code_card_preserves_copy_and_identifies_source(){
     h.app.mail.accounts=["work@qq.com","personal@gmail.com"].into_iter().map(|email|crate::mail::Account {custom: None, email:email.into(),provider:crate::mail::Provider::Qq,enabled:true}).collect();
     h.app.mail.recent=[("work@qq.com","GitHub","274630"),("personal@gmail.com","Notion","815926")].into_iter().map(|(account,from,code)|crate::mail::Item {received_unix: None, account:account.into(),from:from.into(),subject:"登录验证码".into(),time:"09:41".into(),code:Some(code.into()),html: String::new().into(), summary:String::new().into(),links:vec![],meeting:None,uid:42}).collect();
     for item in h.app.mail.recent.clone(){h.app.mail.privacy.observe(&item,true,h.app.t,chrono::Utc::now().timestamp());}
-    h.app.show_page(5);h.hover(H::local(200.0,90.0),1.0);
+    h.app.show_page(5);h.hover(h.page(200.0,90.0),1.0);
     assert!(h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()=="GitHub")));
-    h.cmds.clear();h.click(H::local(60.0,70.0));
+    h.cmds.clear();h.click(h.page(60.0,70.0));
     assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Copy(value) if value=="274630")));
     assert!(h.app.mail.open_uid.is_none(),"复制验证码不能误开邮件详情");
     assert_eq!(h.app.expanded_height(),PH,"邮箱沿用录屏里的面板尺寸");
@@ -5749,10 +5756,10 @@ fn long_mail_lists_only_layout_the_visible_rows(){
     h.app.settings.pet=false;
     h.app.mail.accounts=vec![crate::mail::Account {custom: None, email:"work@qq.com".into(),provider:crate::mail::Provider::Qq,enabled:true}];
     h.app.mail.recent=(0..60).map(|i|crate::mail::Item {received_unix: None, account:"work@qq.com".into(),from:format!("发件人 {i}"),subject:format!("第 {i} 封邮件标题"),time:"09:41".into(),code:None,html: String::new().into(), summary:String::new().into(),links:vec![],meeting:None,uid:i}).collect();
-    h.app.show_page(5);h.hover(H::local(300.0,60.0),1.0);
+    h.app.show_page(5);h.hover(h.page(300.0,60.0),1.0);
     let count=h.ctx.fonts(|fonts|fonts.num_galleys_in_cache());
     assert!(count<100,"60 封邮件不应全部排版，当前缓存了 {count} 个文字布局");
-    for _ in 0..15{h.wheel(-40.0);h.hover(H::local(300.0,60.0),0.1);}
+    for _ in 0..15{h.wheel(-40.0);h.hover(h.page(300.0,60.0),0.1);}
     assert_eq!(h.app.page,5,"列表虚拟化后仍应在邮箱页滚动");
 }
 
@@ -6415,8 +6422,9 @@ fn mailbox_wheel_stays_in_list_with_hidden_cards_and_short_lists() {
         h.app.mail.recent=(1..=count).map(|uid|crate::mail::Item{received_unix:None,account:"test@qq.com".into(),from:format!("来源 {uid}"),subject:format!("邮件 {uid}"),time:"11-04 09:41".into(),code:if mode==0{None}else{Some(format!("{uid:06}"))},html: String::new().into(), summary:String::new().into(),links:vec![],meeting:None,uid}).collect();
         if mode>=2 {for item in h.app.mail.recent.clone(){h.app.mail.privacy.observe(&item,true,h.app.t,chrono::Utc::now().timestamp());}}
         h.app.settings.mail_code=mode!=2;
-        let cursor=H::local(if mode==3 && count>0{220.0}else{65.0},90.0);
-        h.app.show_page(5);h.hover(cursor,1.0);
+        h.app.show_page(5);
+        let cursor=h.page(if mode==3 && count>0{220.0}else{65.0},90.0);
+        h.hover(cursor,1.0);
         for delta in [300.0,-900.0,-300.0,900.0,300.0] {
             h.wheel(delta);h.hover(cursor,0.3);
             assert_eq!(h.app.page(),5,"模式 {mode}、{count} 封邮件：列表范围内和滚动边界不能触发翻页");
@@ -6429,9 +6437,9 @@ fn mailbox_compact_third_row_stays_visible_below_the_toolbar(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     h.app.mail.accounts=vec![crate::mail::Account {custom:None,email:"test@qq.com".into(),provider:crate::mail::Provider::Qq,enabled:true}];
     h.app.mail.recent=(1..=6).map(|uid|crate::mail::Item {received_unix:None,account:"test@qq.com".into(),from:format!("来源 {uid}"),subject:format!("邮件 {uid}"),time:"09:41".into(),code:None,html: String::new().into(), summary:String::new().into(),links:vec![],meeting:None,uid}).collect();
-    h.app.show_page(5);h.hover(H::local(200.0,90.0),1.0);
+    h.app.show_page(5);h.hover(h.page(200.0,90.0),1.0);
     let third=h.ctx.read_response(egui::Id::new(("card",true,("mail-row",3u32,"test@qq.com")))).expect("第三封邮件应完整可见");
-    assert!(third.rect.bottom()<=H::local(380.0,122.0).y+0.5);
+    assert!(third.rect.bottom()<=h.page(380.0,122.0).y+0.5);
     h.click(third.rect.center());
     assert_eq!(h.app.mail.open_uid,Some(("test@qq.com".into(),3)));
 }
@@ -7713,10 +7721,11 @@ fn calendar_add_button_does_not_overlap_the_battery_ring(){
         let image=image::RgbaImage::from_raw((crate::app::CANVAS_W*2.0) as u32,(WIN_H*2.0) as u32,rgba).unwrap();
         image::imageops::crop_imm(&image,200,0,880,470).to_image().save(path).unwrap();
     }
+    let ys=PH/216.0;
     let text=shapes.iter().find_map(|shape|match &shape.shape{egui::Shape::Text(text) if text.galley.text()=="＋ 新增"=>Some(text.visual_bounding_rect()),_=>None}).unwrap();
-    let button=shapes.iter().find_map(|shape|match &shape.shape{egui::Shape::Rect(rect) if rect.rect.contains(text.center()) && (rect.rect.width()-46.0).abs()<0.1 && (rect.rect.height()-18.0).abs()<0.1=>Some(rect.rect),_=>None}).unwrap();
+    let button=shapes.iter().find_map(|shape|match &shape.shape{egui::Shape::Rect(rect) if rect.rect.contains(text.center()) && (rect.rect.width()-46.0).abs()<0.1 && (rect.rect.height()-18.0*ys).abs()<0.1=>Some(rect.rect),_=>None}).unwrap();
     if battery.is_some(){
-        let ring=shapes.iter().find_map(|shape|match &shape.shape{egui::Shape::Circle(circle) if (circle.radius-6.56).abs()<0.1 && (circle.center.y-button.center().y-0.6).abs()<0.1=>Some(Rect::from_center_size(circle.center,Vec2::splat(circle.radius*2.0+circle.stroke.width))),_=>None}).unwrap();
+        let ring=shapes.iter().find_map(|shape|match &shape.shape{egui::Shape::Circle(circle) if (circle.radius-6.56).abs()<0.1 && (circle.center.y-button.center().y).abs()<4.0=>Some(Rect::from_center_size(circle.center,Vec2::splat(circle.radius*2.0+circle.stroke.width))),_=>None}).unwrap();
         assert!(!button.expand(3.0).intersects(ring),"日程新增按钮与电量圆环应留有间距：按钮 {button:?}，圆环 {ring:?}");
     }
     let clock=h.app.settings.clock_text("17:43:00");
@@ -7841,14 +7850,14 @@ fn managed_mail_fixture()->H{
 fn managed_mail_unread_filter_open_and_mark_read(){
     use crate::mail_manage::{Action,Folder,Completed};
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=managed_mail_fixture();
-    h.click(H::local(118.0,42.0));assert!(h.app.mail.manage.unread_only);
+    h.click(h.page(118.0,42.0));assert!(h.app.mail.manage.unread_only);
     assert!(!h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="测试邮件 2")));
-    h.cmds.clear();h.click(H::local(180.0,64.0));h.frame(vec![]);
+    h.cmds.clear();h.click(h.page(180.0,64.0));h.frame(vec![]);
     assert_eq!(h.app.mail.open_uid,Some(("manage@example.com".into(),1)));
     let request=h.cmds.iter().find_map(|c|match c{crate::app::Cmd::MailManage(r)if r.action==(Action::Read{uid:1,seen:true})=>Some(r.clone()),_=>None}).expect("打开未读邮件应提交服务器已读操作");
     let mut snapshot=h.app.mail.manage.data[&("manage@example.com".into(),Folder::Inbox)].clone();snapshot.entries[0].1=true;
-    h.app.mail_managed(Completed{request,result:Ok(snapshot)});h.hover(H::local(270.0,150.0),0.5);
-    h.click(H::local(350.0,48.0));assert!(h.app.mail.open_uid.is_none());h.hover(H::local(200.0,80.0),0.4);
+    h.app.mail_managed(Completed{request,result:Ok(snapshot)});h.hover(h.page(270.0,150.0),0.5);
+    h.click(h.page(350.0,48.0));assert!(h.app.mail.open_uid.is_none());h.hover(h.page(200.0,80.0),0.4);
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="没有未读邮件")));
 }
 #[test]
@@ -7858,25 +7867,25 @@ fn managed_mail_trash_icon_and_restore_keep_inbox_uid_separate(){
     assert!(!h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text().starts_with("回收站"))),"回收站入口只显示图标");
     let item=h.app.mail.recent[0].clone();h.app.mail.manage.trash=vec![item];
     h.app.mail.manage.data.insert(("manage@example.com".into(),Folder::Trash),Snapshot{validity:9,entries:vec![(1,true)],items:vec![]});
-    h.click(H::local(370.0,130.0));assert!(h.app.mail.manage.trash_open);
-    h.hover(H::local(350.0,64.0),0.2);h.cmds.clear();h.click(H::local(350.0,64.0));
+    h.click(h.page(370.0,130.0));assert!(h.app.mail.manage.trash_open);
+    h.hover(h.page(350.0,64.0),0.2);h.cmds.clear();h.click(h.page(350.0,64.0));
     let request=h.cmds.iter().find_map(|c|match c{crate::app::Cmd::MailManage(r)if r.action==(Action::Move{uid:1})=>Some(r.clone()),_=>None}).expect("回收站恢复按钮应提交移动操作");
     assert_eq!(request.folder,Folder::Trash);assert_eq!(request.validity,Some(9));
     h.app.mail_managed(Completed{request,result:Ok(Snapshot{validity:9,entries:vec![],items:vec![]})});
     assert!(h.app.mail.manage.trash.is_empty());assert_eq!(h.app.mail.recent.len(),3,"同 UID 的收件箱邮件不能被回收站恢复操作移除");
     assert!(h.app.mail.manage.data.contains_key(&("manage@example.com".into(),Folder::Inbox)),"恢复时应保留收件箱正文缓存的有效性，切回后只补读新增邮件");
-    h.frame(vec![]);h.click(H::local(350.0,43.0));assert!(!h.app.mail.manage.trash_open);
+    h.frame(vec![]);h.click(h.page(350.0,43.0));assert!(!h.app.mail.manage.trash_open);
 }
 #[test]
 fn managed_mail_actions_wait_for_the_server_and_batch_read_is_explicit(){
     use crate::mail_manage::{Action,Completed};
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=managed_mail_fixture();h.cmds.clear();
-    h.hover(H::local(354.0,64.0),0.2);h.click(H::local(354.0,64.0));
+    h.hover(h.page(354.0,64.0),0.2);h.click(h.page(354.0,64.0));
     let request=h.cmds.iter().find_map(|c|match c{crate::app::Cmd::MailManage(r)if r.action==(Action::Move{uid:1})=>Some(r.clone()),_=>None}).expect("删除应提交移到回收站");
     assert_eq!(h.app.mail.recent.len(),3,"服务器确认前不能丢掉邮件");
     h.app.mail_managed(Completed{request,result:Err("服务器拒绝操作".into())});assert_eq!(h.app.mail.recent.len(),3);
     for snapshot in h.app.mail.manage.data.values_mut(){for (_,seen) in &mut snapshot.entries{*seen=true;}}
-    h.frame(vec![]);h.cmds.clear();h.click(H::local(350.0,43.0));
+    h.frame(vec![]);h.cmds.clear();h.click(h.page(350.0,43.0));
     assert!(h.cmds.iter().any(|c|matches!(c,crate::app::Cmd::MailManage(r)if r.action==Action::ReadAll)),"即使最近邮件已读，也应能处理邮箱中更早的未读邮件");
 }
 
@@ -8644,7 +8653,7 @@ fn music_page_webdav_list_opens_and_toggle_shuffle_emits_command() {
     h.app=App::new(&h.ctx,Options{fetch_lyrics:false,pet_idle:1e9});
     h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
     h.frame(vec![]);
-    h.click(H::local(361.0,58.0));
+    h.click(h.page(361.0,58.0));
     for _ in 0..20 { h.frame(vec![]); }
     assert!(h.app.webdav_list_open,"点曲库胶囊要打开列表面板");
     fn shows(h:&H,text:&str)->bool{h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text().contains(text)))};
@@ -8652,7 +8661,7 @@ fn music_page_webdav_list_opens_and_toggle_shuffle_emits_command() {
     assert!(shows(&h,"A.mp3"));
     // 面板里的顺序按钮发出切换命令。
     h.cmds.clear();
-    h.click(H::local(83.0,74.0));
+    h.click(h.page(83.0,74.0));
     assert!(h.cmds.contains(&crate::app::Cmd::WebdavToggleShuffle));
 }
 
@@ -8709,7 +8718,7 @@ fn island_shows_another_device_playing_and_offers_takeover() {
 
     // 播放键变成「接手」：发出 MusicTakeover，并带上可续播地址与进度。
     h.cmds.clear();
-    h.click(H::local(210.5,118.0));
+    h.click(h.page(210.5,118.0));
     let takeover=h.cmds.iter().find_map(|cmd|match cmd{
         crate::app::Cmd::MusicTakeover{url,track,position}=>Some((url.clone(),track.clone(),*position)),
         _=>None,

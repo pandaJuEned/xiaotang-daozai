@@ -71,7 +71,7 @@ impl ReminderPicker {
             }
             if response.drag_started(){self.drag[column]=0.0;}
             if response.dragged(){
-                self.drag[column]-=response.drag_delta().y/c.s;
+                self.drag[column]-=response.drag_delta().y/(c.s*c.ys);
                 let steps=(self.drag[column]/18.0).trunc() as i64;
                 self.drag[column]-=steps as f32*18.0;self.adjust(column,steps);
             }

@@ -230,7 +230,7 @@ fn ring(c:&Card,a:&Account,snapshot:Option<&Snapshot>,x:f32,y:f32,size:f32,color
                 let end=start+std::f32::consts::TAU*w.remaining/100.0;
                 c.arc(x,y,r,end,start+std::f32::consts::TAU,stroke,dark);
                 c.arc(x,y,r,start,end,stroke,col);
-                for angle in [start,end]{c.circle(x+r*angle.cos(),y+r*angle.sin(),stroke/2.0,col);}
+                for angle in [start,end]{c.circle_on(x,y,r,angle,stroke/2.0,col);}
             }
         }
     }
