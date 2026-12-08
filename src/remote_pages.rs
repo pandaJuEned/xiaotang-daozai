@@ -1,4 +1,5 @@
-//! 异地页：其他在线设备的天气、监控、番茄与提醒数（第 11 个功能页面）。
+//! 异地页：其他在线设备的天气、监控、电池、番茄与提醒数（第 11 个功能页面）。
+//! 不显示对方的音乐播放情况——跨设备音乐接力走独立通道，避免异地卡片变成播放状态板。
 //!
 //! 数据全部来自 `sync::Snapshot.devices` 的 presence 心跳（90 秒在线判定），
 //! 本模块不发请求、不落盘；同一台设备的天气与监控合并到同一张卡片。
@@ -67,7 +68,7 @@ impl App {
             // 第一行：设备名 + 状态（提醒 > 番茄 > 在线）。
             c.text(
                 LEFT + 12.0,
-                y + 15.0,
+                y + 19.0,
                 &c.fit(name, 11.5, W::Semibold, 200.0),
                 11.5,
                 W::Semibold,
@@ -95,7 +96,7 @@ impl App {
             } else {
                 ("在线 · 无未读".into(), theme::DIM, W::Regular)
             };
-            c.text(RIGHT - 12.0, y + 15.0, &status.0, 10.5, status.2, status.1, H::Right);
+            c.text(RIGHT - 12.0, y + 19.0, &status.0, 10.5, status.2, status.1, H::Right);
             // 第二行：天气。
             let weather = match presence.weather.as_ref() {
                 Some(weather) => format!(
@@ -109,7 +110,7 @@ impl App {
             };
             c.text(
                 LEFT + 12.0,
-                y + 31.0,
+                y + 41.0,
                 &c.fit(&weather, 10.5, W::Regular, 312.0),
                 10.5,
                 W::Regular,
@@ -147,33 +148,15 @@ impl App {
             };
             c.text(
                 LEFT + 12.0,
-                y + 47.0,
+                y + 62.0,
                 &c.fit(&format!("{metrics}{battery}"), 10.0, W::Regular, 312.0),
                 10.0,
                 W::Regular,
                 theme::GRAY,
                 H::Left,
             );
-            // 第四行：正在播放的媒体。
-            let music = match presence.music.as_ref() {
-                Some(music) => format!(
-                    "{}播放：{} · {} · {}",
-                    if music.playing { "" } else { "暂停 " },
-                    music.source,
-                    music.title,
-                    music.artist,
-                ),
-                None => "音乐：未播放".into(),
-            };
-            c.text(
-                LEFT + 12.0,
-                y + 63.0,
-                &c.fit(&music, 9.5, W::Regular, 312.0),
-                9.5,
-                W::Regular,
-                if presence.music.is_some() { theme::CYAN } else { theme::DIM },
-                H::Left,
-            );
+            // 异地卡片不再显示音乐播放情况：音乐的跨设备接力有自己的通道，
+            // 这里只保留天气、监控、电池与提醒。
             if c.live && hit.clicked() {
                 self.remote_monitor_open = true;
             }

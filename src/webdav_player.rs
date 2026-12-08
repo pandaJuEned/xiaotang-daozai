@@ -171,6 +171,12 @@ impl Engine {
         let _ = self.tx.send(Cmd::Play(playlist, index));
     }
 
+    /// 终止播放：线程收到 Stop 后退出；App 侧会同时丢弃引擎，
+    /// 下次「顺序播 / 乱序播」会起一个新线程，不会写进没人读的旧通道。
+    pub fn stop(&self) {
+        let _ = self.tx.send(Cmd::Stop);
+    }
+
     pub fn pause(&self) {
         let _ = self.tx.send(Cmd::Pause);
     }

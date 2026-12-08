@@ -50,6 +50,7 @@ mod quota_ui;
 pub mod weather;
 mod weather_ui;
 pub mod nos;
+pub mod nos_life;
 mod nos_ui;
 pub mod sync;
 pub mod sync_calendar;
@@ -74,6 +75,7 @@ mod pet_expressions;
 mod bar_layout;
 mod resident_settings;
 mod todo_settings;
+mod life_settings;
 mod avoidance;
 mod focus_bar;
 #[cfg(windows)]

@@ -189,6 +189,12 @@ impl App {
         paint::play_pause(&play_card,211.0,y,15.0,if remote_only {0.0}else{playing_t},ic);
         let (next,next_card)=btn(258.0,30.0,"m-next");
         paint::skip(&next_card,258.0,y,1.0,ic);
+        let (stop,stop_card)=btn(306.0,26.0,"m-stop");
+        let stop_active=has || self.webdav_active();
+        let stop_ink=if stop_active {ic}else{Color32::from_rgb(70,70,74)};
+        // 方块是「终止」而不是「暂停」：WebDAV 会停线程，系统媒体用 Pause 收声。
+        stop_card.fill(301.5,y-4.5,9.0,9.0,1.5,stop_ink);
+        let stop=stop.on_hover_text(if self.webdav_active(){"终止本机播放"}else{"停止当前音乐（暂停）"});
         let (volume_button,volume_card)=btn(367.0,26.0,"m-volume");
         let (volume,muted)=self.music_volume_ui.unwrap_or((0,false));
         paint::speaker(&volume_card,367.0,y,muted,if self.music_volume_ui.is_some(){ic}else{theme::GRAY});
@@ -202,6 +208,11 @@ impl App {
                         self.change_music_volume(Transport::SetVolume((volume as f32+delta/120.0*4.0).round().clamp(0.0,100.0) as u32),cmds);
                     }
             }
+        }
+        let stop_click = stop.clicked();
+        if stop_click && stop_active {
+            if self.webdav_active() {cmds.push(Cmd::WebdavStop);}
+            else if has {cmds.push(Cmd::Media(Transport::Pause));}
         }
         if has {
             if previous.clicked() {cmds.push(Cmd::Media(Transport::Prev));}
@@ -346,17 +357,28 @@ impl App {
             self.webdav.loaded=false;
             self.webdav.auto_tried=false;
         }
-        let (order_r,order_card)=paint::capsule(&popup,52.0,66.0,62.0,20.0,"wd-order",
-            Color32::from_gray(46),Color32::from_gray(60));
-        order_card.centered_text(83.0,80.0,order.label(),10.0,W::Semibold,theme::WHITE,H::Center);
-        if popup.live && order_r.on_hover_text("切换顺序 / 乱序播放").clicked(){
-            cmds.push(Cmd::WebdavToggleShuffle);
+        // 三颗按钮直接给出结果：顺序播 / 乱序播 / 终止播放，不再先切模式再找播放键。
+        let chip=|x:f32,w:f32,label:&'static str,id:&str,active:bool|{
+            let (r,card)=paint::capsule(&popup,x,66.0,w,20.0,id,
+                if active {Color32::from_rgb(36,88,132)} else {Color32::from_gray(46)},
+                Color32::from_gray(60));
+            card.centered_text(x+w/2.0,80.0,label,9.5,W::Semibold,theme::WHITE,H::Center);
+            (r,card)
+        };
+        let seq_active=order==crate::webdav_player::Order::Sequential;
+        let (seq_r,_)=chip(52.0,52.0,"顺序播","wd-play-seq",seq_active);
+        let (shuffle_r,_)=chip(108.0,52.0,"乱序播","wd-play-shuffle",!seq_active);
+        let (stop_r,_)=chip(164.0,48.0,"停止","wd-list-stop",false);
+        if popup.live && seq_r.on_hover_text("按列表顺序从第一首开始播放").clicked(){
+            cmds.push(Cmd::WebdavPlayMode{shuffle:false});
+            self.webdav_list_open=false;
         }
-        let (play_r,play_card)=paint::capsule(&popup,120.0,66.0,68.0,20.0,"wd-list-play",
-            Color32::from_gray(46),Color32::from_gray(60));
-        play_card.centered_text(154.0,80.0,"播放全部",10.0,W::Semibold,theme::WHITE,H::Center);
-        if popup.live && play_r.on_hover_text("从第一首开始播放").clicked(){
-            cmds.push(Cmd::WebdavPlay);
+        if popup.live && shuffle_r.on_hover_text("随机顺序从第一首开始播放").clicked(){
+            cmds.push(Cmd::WebdavPlayMode{shuffle:true});
+            self.webdav_list_open=false;
+        }
+        if popup.live && stop_r.on_hover_text("终止本机播放").clicked(){
+            cmds.push(Cmd::WebdavStop);
         }
 
         // 右半：曲目列表，最多 4 行（每行 15px，与歌词区同节奏）。
@@ -1093,17 +1115,192 @@ impl App {
         c.text(209.5, 98.0, "松手放进置物架", 12.0, W::Semibold, theme::WHITE, H::Center);
     }
 
-    // ================= 待办 =================
+    // ================= 待办 / 事项 / 宠物 / 资产 =================
+    /// 待办页顶部的三个分栏：清单（事项 + 待办）、宠物、资产。
+    fn life_tabs(&mut self, c: &Card) {
+        let labels = ["清单", "宠物", "资产"];
+        let hints = [
+            "本机待办与 NOS 待办、事项混排（只读）",
+            "来自不止课表的宠物档案与健康提醒",
+            "来自不止课表的净资产、账户与资产卡片",
+        ];
+        for (i, label) in labels.iter().enumerate() {
+            // 顶部一行属于岛体时钟 / 日期；分栏放在左列标题下方，
+            // 且不超过 x=192，避免压住右侧清单卡片。
+            let x = 96.0 + i as f32 * 31.0;
+            let selected = self.todo_view as usize == i;
+            let r = c.hit(x, 32.0, 28.0, 15.0, ("life-tab", i)).on_hover_text(hints[i]);
+            let (hover, _) = c.hover_t(&r);
+            let bg = if selected {
+                mix(theme::BTN, theme::BLUE, 0.55)
+            } else {
+                mix(theme::BTN, theme::BTN_HOVER, hover)
+            };
+            c.fill(x, 32.0, 28.0, 15.0, 7.5, bg);
+            c.text(x + 14.0, 42.5, label, size::TINY, W::Semibold,
+                if selected { theme::WHITE } else { theme::GRAY }, H::Center);
+            if r.clicked() {
+                self.todo_view = i as u8;
+                self.todo_first = 0;
+            }
+        }
+    }
+
+    /// 概览行的紧凑金额：超过一万写作「¥1.23万」，避免小卡片里被截断。
+    fn yuan_short(value: f64) -> String {
+        if value.abs() >= 10000.0 {
+            format!("{}¥{:.2}万", if value < 0.0 { "-" } else { "" }, value.abs() / 10000.0)
+        } else {
+            Self::yuan(value)
+        }
+    }
+
+    /// 金额显示：¥ 前缀 + 千分位；负号放在 ¥ 前，负债一眼可辨。
+    fn yuan(value: f64) -> String {
+        let negative = value < 0.0;
+        let cents = (value.abs() * 100.0).round() as i64;
+        let integer = (cents / 100).to_string();
+        let mut grouped = String::new();
+        for (i, ch) in integer.chars().rev().enumerate() {
+            if i > 0 && i % 3 == 0 {
+                grouped.insert(0, ',');
+            }
+            grouped.insert(0, ch);
+        }
+        format!("{}¥{}.{:02}", if negative { "-" } else { "" }, grouped, cents % 100)
+    }
+
+    /// 生活数据上次更新时间 / 失败提示（两个分栏共用）。
+    fn life_status(&self, c: &Card, y: f32) {
+        if let Some(error) = &self.nos_life_error {
+            c.text(54.0, y, &c.fit(error, size::TINY, W::Regular, 132.0),
+                size::TINY, W::Regular, theme::YELLOW, H::Left);
+        } else if let Some(life) = &self.nos_life {
+            if let Some(since) = chrono::Local::now().timestamp().checked_sub(life.at) {
+                if since >= 0 {
+                    let label = if since < 60 { "刚刚同步".to_string() } else { format!("{} 分钟前同步", since / 60) };
+                    c.text(54.0, y, &label, size::TINY, W::Regular, theme::GRAY, H::Left);
+                }
+            }
+        } else {
+            c.text(54.0, y, "未连接 NOS", size::TINY, W::Regular, theme::GRAY, H::Left);
+        }
+    }
+
+    /// 宠物分栏：档案概要 + 护理到期提醒，数据全部来自 NOS 快照。
+    fn page_nos_pets(&mut self, c: &Card) {
+        let life = self.nos_life.as_ref();
+        let pets: Vec<_> = life.map(|life| life.pets.pets.clone()).unwrap_or_default();
+        let tasks: Vec<_> = life.map(|life| life.pets.care_tasks.clone()).unwrap_or_default();
+        let stats = life.map(|life| life.pets.stats.clone()).unwrap_or_default();
+        c.fill(42.0, 31.0, 151.0, 93.0, 12.0, theme::CARD);
+        c.text(54.0, 56.0, "宠物档案", size::BODY, W::Bold, theme::WHITE, H::Left);
+        c.text(54.0, 80.0, &stats.total.to_string(), size::HERO, W::Bold, theme::WHITE, H::Left);
+        c.text(88.0, 80.0, "只", size::BODY, W::Regular, theme::GRAY, H::Left);
+        c.text(54.0, 98.0, &format!("健康 {} · 照片 {}", stats.health_records, stats.images),
+            size::TINY, W::Regular, theme::GRAY, H::Left);
+        if stats.alert > 0 {
+            c.text(54.0, 112.0, &format!("{} 只需关注", stats.alert),
+                size::TINY, W::Semibold, theme::YELLOW, H::Left);
+        } else {
+            self.life_status(c, 112.0);
+        }
+
+        c.fill(199.0, 31.0, 178.0, 93.0, 12.0, theme::CARD);
+        if pets.is_empty() {
+            c.text(288.0, 74.0, "NOS 里还没有宠物档案", size::SMALL, W::Regular, theme::GRAY, H::Center);
+            c.text(288.0, 94.0, "在 NOS「宠物」页添加后自动显示", size::TINY, W::Regular, theme::DIM, H::Center);
+            return;
+        }
+        for (i, pet) in pets.iter().take(3).enumerate() {
+            let y = 48.0 + i as f32 * 25.0;
+            let name = c.fit(&pet.name, size::BODY, W::Semibold, 76.0);
+            c.text(210.0, y, &name, size::BODY, W::Semibold, theme::WHITE, H::Left);
+            c.text(288.0, y, pet.kind_label(), size::TINY, W::Regular, theme::SOFT_GREEN, H::Left);
+            let detail = pet.summary();
+            if !detail.is_empty() {
+                c.text(310.0, y, &c.fit(detail, size::TINY, W::Regular, 58.0),
+                    size::TINY, W::Regular, theme::GRAY, H::Right);
+            }
+            let care = tasks.iter().filter(|task| task.source_id.is_empty() || task.source_name == pet.name)
+                .find(|task| task.enabled);
+            let note = if let Some(task) = care {
+                format!("{} · {}", task.next_due_date, task.title)
+            } else if pet.alerts.is_empty() {
+                format!("健康记录 {}", pet.health_count)
+            } else {
+                pet.alerts[0].clone()
+            };
+            c.text(210.0, y + 11.0, &c.fit(&note, size::TINY, W::Regular, 156.0),
+                size::TINY, W::Regular, if pet.alerts.is_empty() { theme::GRAY } else { theme::YELLOW }, H::Left);
+        }
+    }
+
+    /// 资产分栏：NOS 计算好的净资产 + 账户 / 卡片 / 维护到期。
+    fn page_nos_assets(&mut self, c: &Card) {
+        let life = self.nos_life.as_ref();
+        let summary = life.map(|life| life.assets.summary.clone()).unwrap_or_default();
+        let accounts: Vec<_> = life.map(|life| life.assets.accounts.clone()).unwrap_or_default();
+        let cards: Vec<_> = life.map(|life| life.assets.cards.clone()).unwrap_or_default();
+        let tasks: Vec<_> = life.map(|life| life.assets.care_tasks.clone()).unwrap_or_default();
+
+        c.fill(42.0, 31.0, 151.0, 93.0, 12.0, theme::CARD);
+        c.text(54.0, 49.0, "净资产", size::BODY, W::Bold, theme::WHITE, H::Left);
+        c.text(54.0, 74.0, &c.fit(&Self::yuan(summary.net_worth), 21.0, W::Bold, 132.0),
+            21.0, W::Bold, if summary.net_worth < 0.0 { theme::RED_TOP } else { theme::SOFT_GREEN }, H::Left);
+        c.text(54.0, 94.0, &format!("资产 {} · 负债 {}", Self::yuan_short(summary.total_assets), Self::yuan_short(summary.total_liabilities)),
+            size::TINY, W::Regular, theme::GRAY, H::Left);
+        c.text(54.0, 108.0, &format!("净流动 {}", Self::yuan_short(summary.liquid_net)),
+            size::TINY, W::Regular, theme::GRAY, H::Left);
+        self.life_status(c, 120.0);
+
+        c.fill(199.0, 31.0, 178.0, 93.0, 12.0, theme::CARD);
+        let mut rows: Vec<(String, String)> = Vec::new();
+        rows.extend(accounts.iter().take(2).map(|item| {
+            (item.name.clone(), Self::yuan(item.effective_balance))
+        }));
+        rows.extend(cards.iter().take(1).map(|item| {
+            (format!("{}（净值）", item.name), Self::yuan(item.net_value))
+        }));
+        if let Some(task) = tasks.iter().find(|task| task.enabled) {
+            rows.push((format!("维护 · {}", task.title), task.next_due_date.clone()));
+        }
+        if rows.is_empty() {
+            c.text(288.0, 74.0, "NOS 里还没有资产记录", size::SMALL, W::Regular, theme::GRAY, H::Center);
+            c.text(288.0, 94.0, "在 NOS「资产」页添加后自动显示", size::TINY, W::Regular, theme::DIM, H::Center);
+            return;
+        }
+        for (i, (name, value)) in rows.iter().take(4).enumerate() {
+            let y = 45.0 + i as f32 * 19.0;
+            c.text(209.0, y, &c.fit(name, size::SMALL, W::Regular, 100.0),
+                size::SMALL, W::Regular, theme::WHITE, H::Left);
+            c.text(366.0, y, &c.fit(value, size::SMALL, W::Semibold, 62.0),
+                size::SMALL, W::Semibold, theme::SOFT_GREEN, H::Right);
+        }
+    }
+
     pub(crate) fn page_todo(&mut self, c: &Card, env: &Env, _cmds: &mut Vec<Cmd>) {
+        // 分栏最后画：宠物 / 资产页的卡片从顶部铺开，先画会被盖住。
+        match self.todo_view {
+            1 => { self.page_nos_pets(c); self.life_tabs(c); return; },
+            2 => { self.page_nos_assets(c); self.life_tabs(c); return; },
+            _ => {}
+        }
         // 今天未完成优先，已完成沉底；不在今天的重复待办变暗显示、不能勾选。
         let (done, total) = self.todos.progress(&env.today);
         let order = self.todos.display_order(&env.today);
-        // 本机待办与 NOS 待办混排在同一个列表里：NOS 项只读，不参与编辑/删除/提醒。
-        let mut rows: Vec<(crate::model::TodoItem, Option<usize>, bool)> = order.iter()
-            .map(|&i|(self.todos.items[i].clone(),Some(i),false)).collect();
-        let mut nos: Vec<_> = self.nos_todos.iter().enumerate().collect();
-        nos.sort_by_key(|(j,item)|(item.done_for(&env.today),item.due.clone().unwrap_or_default(),*j));
-        rows.extend(nos.into_iter().map(|(j,item)|(item.clone(),None,true)));
+        // 本机待办、NOS 待办与 NOS 事项混排在同一个列表里：NOS 项只读，
+        // 不参与勾选/编辑/删除/提醒。kind：0 本机 / 1 NOS 待办 / 2 NOS 事项。
+        // 第四个元素是 NOS 列表里的序号，只用于稳定的 egui 控件 id。
+        let mut rows: Vec<(crate::model::TodoItem, Option<usize>, u8, usize)> = order.iter()
+            .map(|&i|(self.todos.items[i].clone(),Some(i),0u8,0usize)).collect();
+        let mut nos: Vec<_> = self.nos_todos.iter().enumerate()
+            .map(|(j,item)|(item,1u8,j)).collect();
+        nos.extend(self.nos_matters.iter().enumerate().map(|(j,item)|(item,2u8,j)));
+        nos.sort_by_key(|(item,kind,j)|{
+            (item.done_for(&env.today),item.due.clone().unwrap_or_default(),*kind,*j)
+        });
+        rows.extend(nos.into_iter().map(|(item,kind,j)|(item.clone(),None,kind,j)));
         let count = rows.len();
         let pop = self.todo_pop.pos.abs().min(0.4);
         let hc = c.scaled(60.0, 50.0, 1.0 + pop * 0.25);
@@ -1143,23 +1340,35 @@ impl App {
             let ctx = c.ui.ctx().clone();
             let cap = if editing { 2 } else { 3 };
             let mut shown = 0;
-            for (item, local, is_nos) in rows.iter().skip(self.todo_first.min(count.saturating_sub(1))) {
+            for (item, local, kind, nos_index) in rows.iter().skip(self.todo_first.min(count.saturating_sub(1))) {
                 if shown >= cap {
                     break;
                 }
                 let y = row_y(row);
-                // NOS 待办：只读混排 —— 蓝点 + 标题 + 截止时刻 + NOS 标签，不能勾选/编辑/删除。
-                if *is_nos {
+                // NOS 待办 / 事项：只读混排 —— 圆点 + 标题 + 截止时刻 + 来源标签。
+                // 事项用黄色方块 + 「事项」，与待办一眼可分，但同处一个清单。
+                if *kind != 0 {
+                    let matter = *kind == 2;
                     let due = item.due.as_deref().unwrap_or("");
-                    let clock = due.get(11..16).unwrap_or("");
-                    let hint = format!("来自不止课表 · 截止 {due}\n只读，请到 NOS 中修改");
-                    let r = c.hit(202.0, y - 10.0, 169.0, 20.0, ("todo-nos", item.text.as_str())).on_hover_text(hint);
+                    let clock = if due.is_empty() { "" } else { due.get(11..16).unwrap_or("") };
+                    let hint = if matter {
+                        "来自不止课表 · 事项（长期推进，日期只是提醒锚点）\n只读，请到 NOS 中修改"
+                    } else {
+                        "来自不止课表 · 待办\n只读，请到 NOS 中修改"
+                    };
+                    let r = c.hit(202.0, y - 10.0, 169.0, 20.0, ("todo-nos", *kind, *nos_index)).on_hover_text(hint);
                     if r.hovered() { c.fill(202.0, y - 10.0, 169.0, 20.0, 7.0, Color32::from_white_alpha(10)); }
-                    c.ring(212.0, y, 5.2, 1.3, theme::BLUE);
-                    let text = c.fit(&item.text, size::BODY, W::Regular, 82.0);
+                    let accent = if matter { theme::YELLOW } else { theme::BLUE };
+                    if matter {
+                        c.fill(207.6, y - 5.2, 10.4, 10.4, 3.0, accent);
+                    } else {
+                        c.ring(212.0, y, 5.2, 1.3, accent);
+                    }
+                    let text = c.fit(&item.text, size::BODY, W::Regular, if matter { 74.0 } else { 82.0 });
                     c.text(223.0, y + 3.8, &text, size::BODY, W::Regular, Color32::from_gray(205), H::Left);
                     if !clock.is_empty() { c.text(301.0, y + 3.8, clock, size::TINY, W::Regular, theme::GRAY, H::Left); }
-                    c.text(366.0, y + 3.8, "NOS", size::TINY, W::Regular, theme::BLUE, H::Right);
+                    c.text(366.0, y + 3.8, if matter { "事项" } else { "NOS" },
+                        size::TINY, W::Regular, accent, H::Right);
                     row += 1;
                     shown += 1;
                     continue;
@@ -1260,6 +1469,7 @@ impl App {
                 self.todo_input_focused=false;
             }else{self.todo_choosing=!self.todo_choosing;if self.todo_choosing{self.pending.push(Cmd::Focus);}}
         }
+        self.life_tabs(c);
     }
 
     // ---------------------------------------------------------------

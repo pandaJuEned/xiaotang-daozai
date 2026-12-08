@@ -7,7 +7,7 @@ use std::sync::mpsc;
 
 use eframe::egui::{self, Color32, RichText};
 
-use crate::app::{App, Cmd};
+use crate::app::App;
 use crate::extras::{settings_card, settings_control_row, settings_hint, settings_label};
 use crate::settings_theme::color as settings_color;
 use crate::webdav::{self, Entry};
@@ -517,10 +517,30 @@ impl App {
 
     /// 切换顺序 / 乱序，落盘并同步给运行中的播放线程。
     pub fn webdav_toggle_shuffle(&mut self) {
-        self.webdav.shuffle = !self.webdav.shuffle;
+        self.webdav_set_shuffle(!self.webdav.shuffle);
+    }
+
+    /// 直接指定顺序 / 乱序（供「顺序播」「乱序播」按钮使用）。
+    pub fn webdav_set_shuffle(&mut self, shuffle: bool) {
+        if self.webdav.shuffle == shuffle {
+            return;
+        }
+        self.webdav.shuffle = shuffle;
         self.webdav.persist_queue();
         if let Some(engine) = &self.webdav.engine {
             engine.set_order(self.webdav_order());
+        }
+    }
+
+    /// 终止 WebDAV 播放：停线程并丢弃引擎，下次起播重新建一个。
+    pub fn webdav_stop(&mut self) {
+        #[cfg(windows)]
+        if let Some(engine) = self.webdav.engine.take() {
+            engine.stop();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = &mut self.webdav;
         }
     }
 

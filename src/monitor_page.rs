@@ -114,6 +114,19 @@ pub(crate) fn cpu_glyph(c: &Card, cx: f32, cy: f32, size: f32, color: Color32) {
 impl App {
     /// 系统监控页。`c.live` 为 false 时是设置页里的预览，不做交互。
     pub(crate) fn page_monitor(&mut self, c: &Card, env: &Env) {
+        // 流量历史已并入设置窗口的「系统监控」分组，岛上直接给一个入口。
+        let history = c.hit(280.0, 6.0, 44.0, 22.0, "monitor-page-history")
+            .on_hover_text("打开设置 → 系统监控 → 流量历史");
+        if history.hovered() {
+            c.painter.rect_filled(c.rect(280.0, 6.0, 44.0, 22.0), 7.0, Color32::from_white_alpha(12));
+        }
+        c.text(302.0, 22.0, "流量历史", 10.5, W::Regular,
+            if history.hovered() { theme::WHITE } else { theme::GRAY }, H::Center);
+        if history.clicked() {
+            self.settings_tab = 14;
+            self.open_settings();
+        }
+
         // 右上角刷新：清空曲线重开一个采样窗口。
         let refresh = c.hit(330.0, 6.0, 32.0, 22.0, "monitor-page-refresh");
         if refresh.hovered() {

@@ -95,6 +95,8 @@ struct Shell {
     nos: Option<daozai::nos::Service>,
     /// 「测试连接」的结果通道。
     nos_test_rx: Option<std::sync::mpsc::Receiver<String>>,
+    /// 「生活数据写入」的结果通道：成功时让 NOS 服务重拉一次快照。
+    nos_life_write_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     /// 本机 NOS Web 独立服务：岛仔拉起的 uvicorn 进程，置 None 即停止。
     nos_server: Option<daozai::nos_server::Server>,
     /// 「随岛仔启动」只尝试一次，避免每帧重复拉起。
@@ -148,7 +150,12 @@ impl Shell {
         let nos_on=self.app.settings.nos_enabled && nos_cfg.ready();
         if nos_on!=self.nos.is_some() {
             self.nos=if nos_on {Some(daozai::nos::Service::start(ctx.clone(),nos_cfg))} else {None};
-            if !nos_on {self.app.nos_error=None;self.app.nos_events.clear();self.app.nos_breaks.clear();self.app.nos_todos.clear();self.app.nos_agenda=None;}
+            if !nos_on {
+                self.app.nos_error=None;self.app.nos_life_error=None;
+                self.app.nos_events.clear();self.app.nos_breaks.clear();
+                self.app.nos_todos.clear();self.app.nos_matters.clear();
+                self.app.nos_agenda=None;self.app.nos_life=None;
+            }
         }
         // 多机同步：与课表同一个 NOS，但走独立开关、独立凭据与独立线程。
         // 关闭时不读 device.json / 凭据管理器，保持「本地模式零变化」。
@@ -281,6 +288,7 @@ impl Shell {
             #[cfg(windows)] monitor_state: None,
             nos: None,
             nos_test_rx: None,
+            nos_life_write_rx: None,
             nos_server: None,
             nos_server_auto_done: false,
             nos_server_at: PollClock::default(),
@@ -639,12 +647,35 @@ impl eframe::App for Shell {
                         Err(message)=>{self.app.nos_error=Some(message);}
                     }
                 }
+                if let Some(result)=service.try_recv_life() {
+                    match result {
+                        Ok(life)=>{self.app.set_nos_life(life);}
+                        // 课表照常显示，只在生活分栏里给出「数据未更新」提示。
+                        Err(message)=>{self.app.nos_life_error=Some(message);}
+                    }
+                }
             }
             // 「测试连接」的结果回到主线程再提示（跨线程不能直接改 App）。
             if let Some(rx)=&self.nos_test_rx {
                 if let Ok(message)=rx.try_recv() {
                     self.app.say(message);
                     self.nos_test_rx=None;
+                }
+            }
+            if let Some(rx)=&self.nos_life_write_rx {
+                if let Ok(result)=rx.try_recv() {
+                    self.nos_life_write_rx=None;
+                    match result {
+                        Ok(message)=>{
+                            self.app.say(message);
+                            self.app.life_edit_error=None;
+                            self.nos=None; // 下一帧重建服务，立即重拉生活快照
+                        }
+                        Err(message)=>{
+                            self.app.life_edit_error=Some(message.clone());
+                            self.app.say(format!("保存失败：{message}"));
+                        }
+                    }
                 }
             }
             self.hidden=daozai::display_layout::hide_for_fullscreen(self.app.settings.hide_fullscreen,self.fullscreen,daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|d.bounds));
@@ -808,7 +839,8 @@ impl eframe::App for Shell {
                         self.nos=None;
                         self.app.nos_error=None;
                         self.app.nos_events.clear();self.app.nos_breaks.clear();
-                        self.app.nos_todos.clear();
+                        self.app.nos_todos.clear();self.app.nos_matters.clear();
+                        self.app.nos_life=None;self.app.nos_life_error=None;
                         self.app.nos_agenda=None;
                     }
                     Err(message) => {
@@ -954,6 +986,18 @@ impl eframe::App for Shell {
                     self.app.webdav_toggle_shuffle();
                     ctx.request_repaint();
                 }
+                Cmd::WebdavPlayMode { shuffle } => {
+                    // 起播就等于本机出声：先抢播放权，再按指定顺序从第一首开始。
+                    if let Some(service) = &self.sync { service.request_claim(); }
+                    self.app.webdav_set_shuffle(shuffle);
+                    self.app.webdav_play_queue(&ctx);
+                    ctx.request_repaint();
+                }
+                Cmd::WebdavStop => {
+                    self.app.webdav_stop();
+                    self.app.say("已终止播放");
+                    ctx.request_repaint();
+                }
                 Cmd::MusicVolume(command,source)=>{
                     if self.app.local_transport(&command) {
                         ctx.request_repaint();
@@ -1079,7 +1123,8 @@ impl eframe::App for Shell {
                     self.nos=None;
                     self.app.nos_error=None;
                     self.app.nos_events.clear();self.app.nos_breaks.clear();
-                    self.app.nos_todos.clear();
+                    self.app.nos_todos.clear();self.app.nos_matters.clear();
+                    self.app.nos_life=None;self.app.nos_life_error=None;
                     self.app.nos_agenda=None;
                 },
                 Cmd::NosRefresh => {
@@ -1087,8 +1132,23 @@ impl eframe::App for Shell {
                     self.nos=None;
                     self.app.nos_error=None;
                     self.app.nos_events.clear();self.app.nos_breaks.clear();
-                    self.app.nos_todos.clear();
+                    self.app.nos_todos.clear();self.app.nos_matters.clear();
+                    self.app.nos_life=None;self.app.nos_life_error=None;
                     self.app.nos_agenda=None;
+                },
+                Cmd::NosLifeWrite(write) => {
+                    // 写操作在后台线程做；成功了下一帧重建 NOS 服务，
+                    // 让事项 / 宠物 / 资产快照立刻反映刚才的修改。
+                    let ctx=ctx.clone();
+                    let cfg=self.app.nos_config();
+                    let (tx,rx)=std::sync::mpsc::channel::<Result<String,String>>();
+                    std::thread::Builder::new().name("daozai-nos-write".into()).spawn(move||{
+                        let agent=daozai::nos_life::http_agent();
+                        let result=daozai::nos_life::apply(&agent,&cfg.base_url,&cfg.token,&write);
+                        let _=tx.send(result);
+                        ctx.request_repaint();
+                    });
+                    self.nos_life_write_rx=Some(rx);
                 },
                 Cmd::NosTest(base_url, token) => {
                     // 测试连接在后台线程里做，避免阻塞界面；结果经通道回到主线程再提示。

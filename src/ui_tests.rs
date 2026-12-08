@@ -8643,7 +8643,7 @@ fn music_page_shows_webdav_status_without_system_media() {
 }
 
 #[test]
-fn music_page_webdav_list_opens_and_toggle_shuffle_emits_command() {
+fn music_page_webdav_list_opens_and_order_play_stop_emit_commands() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
     std::fs::create_dir_all(crate::model::config_dir()).unwrap();
@@ -8659,10 +8659,21 @@ fn music_page_webdav_list_opens_and_toggle_shuffle_emits_command() {
     fn shows(h:&H,text:&str)->bool{h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text().contains(text)))};
     assert!(shows(&h,"WebDAV 音乐"));
     assert!(shows(&h,"A.mp3"));
-    // 面板里的顺序按钮发出切换命令。
+    // 面板里三颗按钮：直接按指定顺序起播，以及终止播放。
     h.cmds.clear();
-    h.click(h.page(83.0,74.0));
-    assert!(h.cmds.contains(&crate::app::Cmd::WebdavToggleShuffle));
+    h.click(h.page(78.0,76.0));
+    assert!(h.cmds.contains(&crate::app::Cmd::WebdavPlayMode{shuffle:false}));
+    // 点完起播面板会收起，下一颗按钮先重新展开。
+    h.click(h.page(361.0,58.0));
+    for _ in 0..20 { h.frame(vec![]); }
+    h.cmds.clear();
+    h.click(h.page(134.0,76.0));
+    assert!(h.cmds.contains(&crate::app::Cmd::WebdavPlayMode{shuffle:true}));
+    h.click(h.page(361.0,58.0));
+    for _ in 0..20 { h.frame(vec![]); }
+    h.cmds.clear();
+    h.click(h.page(188.0,76.0));
+    assert!(h.cmds.contains(&crate::app::Cmd::WebdavStop));
 }
 
 #[test]
@@ -8779,4 +8790,100 @@ fn paused_local_track_yields_to_another_device() {
     fn shows(h:&H,text:&str)->bool{h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text().contains(text)))}
     assert!(shows(&h,"对方歌曲"),"本机只是暂停，应让位给正在播放的对方");
     assert!(!shows(&h,"本机暂停的歌"));
+}
+
+#[test]
+fn remote_page_shows_devices_without_music_playback() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.settings.sync_enabled=true;
+    h.app.sync_device.id="self".into();
+    h.app.sync.devices=vec![crate::sync::DeviceView{
+        id:"other".into(),name:"书房台式".into(),online:true,
+        presence:serde_json::json!({
+            "music":{"source":"QQMusic.exe","title":"晴天","artist":"周杰伦","playing":true},
+            "weather":{"temp":18.0,"text":"晴","city":"绵阳","at":chrono::Local::now().timestamp()},
+        }),
+        ..Default::default()
+    }];
+    h.app.show_page(crate::app::REMOTE_PAGE);
+    h.hover(H::local(300.0,60.0),0.8);
+    fn shows(h:&H,text:&str)->bool{h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text().contains(text)))}
+    assert!(shows(&h,"书房台式"),"异地页仍应显示在线设备");
+    assert!(shows(&h,"18° 晴"),"天气仍应保留");
+    assert!(!shows(&h,"音乐"),"异地页不应再出现音乐行");
+    assert!(!shows(&h,"晴天"),"不应显示对方的曲名");
+}
+
+#[test]
+fn music_stop_button_pauses_the_current_system_track() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.media=crate::smtc::NowPlaying{
+        source:"QQMusic.exe".into(),title:"晴天".into(),artist:"周杰伦".into(),playing:true,
+        playback_type:crate::smtc::MediaKind::Music,..Default::default()
+    };
+    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
+    h.frame(vec![]);
+    h.cmds.clear();
+    h.click(h.page(290.0,105.0));
+    assert!(h.cmds.contains(&crate::app::Cmd::Media(crate::smtc::Transport::Pause)),
+        "终止按钮应让当前系统播放器收声：{:?}", h.cmds);
+}
+
+#[test]
+fn monitor_page_history_button_opens_grouped_traffic_history() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.show_page(crate::app::MONITOR_PAGE);
+    h.hover(H::local(300.0,60.0),0.8);
+    h.app.settings_tab=13;
+    h.click(h.page(302.0,17.0));
+    assert_eq!(h.app.settings_tab,14,"岛上「流量历史」应打开系统监控分组的第二页");
+    assert!(h.app.settings_open);
+}
+
+#[test]
+fn life_settings_tab_renders_forms_and_enqueues_save_command() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    let todos=r#"[{"id":"t1","title":"交实验报告","due_at":"","status":"pending"}]"#;
+    let matters=r#"[{"id":"m1","title":"毕业论文","status":"pending","due_date":"2026-12-20","progress_note":"已定题","progress_count":2}]"#;
+    let pets=r#"{"pets":[{"id":"p1","name":"煤球","species":"cat","tags":"亲人"}],"care_tasks":[],"stats":{"total":1}}"#;
+    let assets=r#"{"summary":{"net_worth":1000.0},"accounts":[],"cards":[],"records":[],"care_tasks":[]}"#;
+    let life=crate::nos_life::parse(todos,matters,pets,assets,0).unwrap();
+    h.app.set_nos_life(life);
+    h.app.life_edit_tab=0;
+    h.app.matter_draft.title="测试事项".into();
+
+    let raw=|| egui::RawInput{
+        screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(690.0,560.0))),
+        ..Default::default()
+    };
+    let mut point=None;
+    for _ in 0..4 {
+        let out=h.ctx.run(raw(),|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui| h.app.life_settings(ui));
+        });
+        h.shapes=out.shapes;
+        point=h.shapes.iter().find_map(|shape|match &shape.shape{
+            egui::Shape::Text(text) if text.galley.text()=="保存事项" =>
+                Some(text.visual_bounding_rect().center()),
+            _=>None,
+        });
+    }
+    let point=point.expect("生活编辑页应画出「保存事项」按钮");
+    h.app.pending.clear();
+    h.ctx.run(egui::RawInput{events:vec![egui::Event::PointerMoved(point)],..raw()},|ctx|{
+        egui::CentralPanel::default().show(ctx,|ui| h.app.life_settings(ui));
+    });
+    for pressed in [true,false] {
+        h.ctx.run(egui::RawInput{events:vec![egui::Event::PointerButton{
+            pos:point,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()
+        }],..raw()},|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui| h.app.life_settings(ui));
+        });
+    }
+    assert!(h.app.pending.iter().any(|cmd|matches!(cmd,crate::app::Cmd::NosLifeWrite(
+        crate::nos_life::Write::SaveMatter(draft)) if draft.title=="测试事项")));
 }

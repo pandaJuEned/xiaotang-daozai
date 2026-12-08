@@ -91,6 +91,49 @@ fn nos_todos_join_the_todo_page_read_only_without_touching_local_todos() {
 }
 
 #[test]
+fn nos_life_shows_matters_with_todos_and_pets_assets_in_separate_tabs() {
+    use super::{ENV_LOCK, H};
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    let todos=r#"[{"id":"t1","title":"交实验报告","due_at":"2026-12-08T18:30","status":"pending"},{"id":"t2","title":"收拾工位","due_at":"","status":"finished"}]"#;
+    let matters=r#"[{"id":"m1","title":"毕业论文","status":"pending","due_date":"2026-12-20","progress_note":"已定题","progress_count":2,"course_name":"科研训练"}]"#;
+    let pets=r#"{"pets":[{"id":"p1","name":"煤球","species":"cat","latest_weight":4.2,"health_count":3,"alerts":["疫苗将至"]}],"care_tasks":[{"id":"c1","title":"疫苗接种","source_type":"pet","source_name":"煤球","next_due_date":"2026-12-15","enabled":true}],"stats":{"total":1,"normal":0,"alert":1,"health_records":3,"images":5}}"#;
+    let assets=r#"{"summary":{"total_assets":12345.6,"total_liabilities":2345.6,"net_worth":10000.0,"liquid_net":8000.0,"asset_count":3,"liability_count":1,"liability_rate":0.19},"accounts":[{"name":"微信","group_type":"recharge","effective_balance":1200.5}],"cards":[{"name":"MacBook","main_category":"fixed","status":"in_use","net_value":6000.0}],"care_tasks":[{"id":"c2","title":"电瓶充气","source_type":"asset","source_name":"小电驴","next_due_date":"2026-12-10","enabled":true}]}"#;
+    let life=crate::nos_life::parse(todos,matters,pets,assets,0).unwrap();
+    h.app.set_nos_life(life.clone());
+    assert_eq!(h.app.nos_todos.len(),2);
+    assert_eq!(h.app.nos_matters.len(),1,"事项应进入待办页的数据源");
+    assert!(h.app.todos.items.is_empty(),"NOS 事项不能写回本机 todo.txt");
+
+    // agenda 只带 7 天内有截止时刻的待办，不能把生活通道的全量列表冲掉。
+    let partial=crate::nos::Event{uid:"t3".into(),kind:"todo".into(),title:"agenda-only".into(),
+        date:"2026-12-08".into(),start_time:"09:00".into(),end_time:String::new(),all_day:false,
+        location:String::new(),color:String::new(),teacher:String::new(),course_id:String::new(),
+        semester_id:String::new(),week:None,status:String::new()};
+    h.app.set_nos_agenda(crate::nos::Agenda{events:vec![partial],..Default::default()});
+    assert_eq!(h.app.nos_todos.len(),2,"完整生活快照优先于 agenda 的局部待办");
+    assert!(!h.app.nos_todos.iter().any(|item|item.text=="agenda-only"));
+
+    let contains=|h:&super::H, needle:&str|h.shapes.iter().any(|shape|matches!(&shape.shape,
+        eframe::egui::Shape::Text(text) if text.galley.text().contains(needle)));
+    h.app.show_page(4);
+    h.hover(H::local(300.0,60.0),0.8);
+    assert!(contains(&h,"毕业论文"),"事项标题应与待办同页显示");
+    assert!(contains(&h,"事项"),"事项要有独立来源标签，以免被误当成待办");
+
+    h.app.todo_view=1;
+    h.frame(vec![]);
+    assert!(contains(&h,"煤球"),"宠物分栏应画出 NOS 宠物档案");
+    assert!(contains(&h,"疫苗接种"),"宠物分栏应显示护理到期提醒");
+
+    h.app.todo_view=2;
+    h.frame(vec![]);
+    assert!(contains(&h,"净资产"),"资产分栏应显示汇总");
+    assert!(contains(&h,"¥10,000.00"),"资产分栏应画出 NOS 计算出的净资产");
+    assert!(contains(&h,"电瓶充气"),"资产分栏应显示维护到期提醒");
+}
+
+#[test]
 fn nos_event_status_helpers_and_wire_format() {
     let event=crate::nos::Event{
         uid:"t".into(),kind:"todo".into(),title:"任务".into(),date:"2026-11-17".into(),
@@ -301,6 +344,62 @@ fn nos_meal_calendar_preview(){
             image::imageops::crop_imm(&image,180,0,920,510).to_image().save(dest.join("calendar-nos-meals.png")).unwrap();
         }
         raster.free_textures(&out.textures_delta);
+    }
+}
+
+#[test]
+fn todo_page_tabs_switch_to_pets_and_assets() {
+    use super::{ENV_LOCK, H};
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.show_page(4);
+    h.hover(H::local(300.0,60.0),0.8);
+    h.click(h.page(141.0,39.5));
+    assert_eq!(h.app.todo_view,1,"点「宠物」应切到宠物分栏");
+    h.click(h.page(172.0,39.5));
+    assert_eq!(h.app.todo_view,2,"点「资产」应切到资产分栏");
+    h.click(h.page(110.0,39.5));
+    assert_eq!(h.app.todo_view,0,"点「清单」应回到事项 + 待办");
+}
+
+#[test]
+#[ignore = "按需导出待办/宠物/资产分栏预览图"]
+fn nos_life_todo_tabs_preview() {
+    use super::{ENV_LOCK, H};
+    use eframe::egui;
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let Ok(dest)=std::env::var("DAOZAI_NOS_PREVIEW_DIR") else { return };
+    let dest=std::path::PathBuf::from(dest);
+    std::fs::create_dir_all(&dest).unwrap();
+    let todos=r#"[{"id":"t1","title":"交实验报告","due_at":"2026-12-08T18:30","status":"pending"},{"id":"t2","title":"收拾工位","due_at":"","status":"finished"}]"#;
+    let matters=r#"[{"id":"m1","title":"毕业论文","status":"pending","due_date":"2026-12-20","progress_note":"已定题","progress_count":2,"course_name":"科研训练"}]"#;
+    let pets=r#"{"pets":[{"id":"p1","name":"煤球","species":"cat","latest_weight":4.2,"health_count":3,"alerts":["疫苗将至"]}],"care_tasks":[{"id":"c1","title":"疫苗接种","source_type":"pet","source_name":"煤球","next_due_date":"2026-12-15","enabled":true}],"stats":{"total":1,"normal":0,"alert":1,"health_records":3,"images":5}}"#;
+    let assets=r#"{"summary":{"total_assets":12345.6,"total_liabilities":2345.6,"net_worth":10000.0,"liquid_net":8000.0,"asset_count":3,"liability_count":1,"liability_rate":0.19},"accounts":[{"name":"微信","group_type":"recharge","effective_balance":1200.5}],"cards":[{"name":"MacBook","main_category":"fixed","status":"in_use","net_value":6000.0}],"care_tasks":[{"id":"c2","title":"电瓶充气","source_type":"asset","source_name":"小电驴","next_due_date":"2026-12-10","enabled":true}]}"#;
+    let life=crate::nos_life::parse(todos,matters,pets,assets,chrono::Local::now().timestamp()).unwrap();
+    let mut h=H::new();
+    h.app.set_nos_life(life);
+    h.app.show_page(4);
+    // 一个 Raster 贯穿三张图：每轮重建会丢失上一轮分配的纹理 ID，
+    // egui 后续发来的 partial update 就会报 unknown texture。
+    let mut raster=crate::preview_raster::Raster::new(1280,600);
+    for (view,file) in [(0u8,"nos-life-list.png"),(1,"nos-life-pets.png"),(2,"nos-life-assets.png")] {
+        h.app.todo_view=view;
+        for f in 0..90 {
+            let t=f as f64/60.0;
+            let raw=egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(super::WIN_W,super::WIN_H))),time:Some(t),
+                viewports:std::iter::once((egui::ViewportId::ROOT,egui::ViewportInfo{native_pixels_per_point:Some(2.0),..Default::default()})).collect(),..Default::default()};
+            let env=super::Env{t,today:"2026-12-08".into(),date:"12月8日 周二".into(),clock:"14:35:00".into(),battery:Some(76),charging:false,..Default::default()};
+            let out=h.ctx.run(raw,|ctx|{egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx,|ui|{let win=ui.max_rect();h.app.frame(ui,win,&env);});});
+            raster.update_textures(&out.textures_delta);
+            if f==89 {
+                raster.buf.fill([0.035,0.055,0.09,1.0]);
+                raster.draw(&h.ctx.tessellate(out.shapes,out.pixels_per_point),out.pixels_per_point);
+                let mut rgba=Vec::new();raster.to_rgba8(&mut rgba);
+                let image=image::RgbaImage::from_raw(1280,600,rgba).unwrap();
+                image::imageops::crop_imm(&image,180,0,920,510).to_image().save(dest.join(file)).unwrap();
+            }
+            raster.free_textures(&out.textures_delta);
+        }
     }
 }
 

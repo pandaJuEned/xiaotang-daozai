@@ -510,6 +510,8 @@ impl Config {
 /// 后台拉取服务。丢弃即停线程。
 pub struct Service {
     rx: Receiver<Result<Agenda, String>>,
+    /// 事项 / 待办 / 宠物 / 资产：与课表同一令牌、同一后台线程拉取。
+    life_rx: Receiver<Result<crate::nos_life::Life, String>>,
     /// WebDAV 连接配置随课表一起拉，界面收到后刷新设置页字段。
     webdav_rx: Receiver<()>,
     stop: Arc<AtomicBool>,
@@ -518,15 +520,21 @@ pub struct Service {
 impl Service {
     pub fn start(ctx: egui::Context, cfg: Config) -> Self {
         let (tx, rx) = mpsc::sync_channel(1);
+        let (ltx, lrx) = mpsc::sync_channel(1);
         let (wtx, wrx) = mpsc::sync_channel(1);
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
-        let _ = crate::resources::NOS.spawn(move || run(ctx, cfg, tx, wtx, flag));
-        Self { rx, webdav_rx: wrx, stop }
+        let _ = crate::resources::NOS.spawn(move || run(ctx, cfg, tx, ltx, wtx, flag));
+        Self { rx, life_rx: lrx, webdav_rx: wrx, stop }
     }
 
     pub fn try_recv(&self) -> Option<Result<Agenda, String>> {
         self.rx.try_recv().ok()
+    }
+
+    /// 生活数据单独取结果：某个接口失败时只影响这一组，课表仍正常显示。
+    pub fn try_recv_life(&self) -> Option<Result<crate::nos_life::Life, String>> {
+        self.life_rx.try_recv().ok()
     }
 
     /// 有一份新的 WebDAV 配置已落盘（只发信号，界面自己去读文件）。
@@ -549,6 +557,7 @@ fn run(
     ctx: egui::Context,
     cfg: Config,
     tx: SyncSender<Result<Agenda, String>>,
+    life_tx: SyncSender<Result<crate::nos_life::Life, String>>,
     webdav_tx: SyncSender<()>,
     stop: Arc<AtomicBool>,
 ) {
@@ -597,6 +606,14 @@ fn run(
             }
         }
         let _ = tx.try_send(result);
+
+        // 事项 / 待办 / 宠物 / 资产：同一枚令牌，同一次唤醒。
+        // 失败时把错误单独送回界面，不覆盖课表的成功快照；下一轮再自动重试。
+        let life = crate::nos_life::fetch_all(&agent, &cfg.base_url, &cfg.token);
+        if let Ok(snapshot) = &life {
+            snapshot.persist();
+        }
+        let _ = life_tx.try_send(life);
         ctx.request_repaint();
 
         // 成功后按正常间隔等待；失败则退避。

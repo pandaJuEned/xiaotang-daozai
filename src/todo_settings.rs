@@ -175,15 +175,19 @@ impl App {
             settings_hint(ui, "勾选即完成；正文改完按回车或点别处保存；右侧「提醒」可设时间与每周重复。");
         });
 
-        // NOS 待办：与岛内待办页同一口径，只在设置页展示，不写回本机清单。
+        // NOS 待办 + 事项：与岛内待办页同一口径，只在设置页展示，不写回本机清单。
         let nos = self.nos_todos.clone();
-        if !nos.is_empty() {
+        let matters = self.nos_matters.clone();
+        if !nos.is_empty() || !matters.is_empty() {
             settings_label(ui, "来自不止课表");
             settings_card(ui, |ui| {
                 for item in &nos {
-                    nos_row(ui, item, &today, dim);
+                    nos_row(ui, item, &today, dim, false);
                 }
-                settings_hint(ui, "这些待办在「不止课表」里维护，岛仔只读展示。");
+                for item in &matters {
+                    nos_row(ui, item, &today, dim, true);
+                }
+                settings_hint(ui, "待办与事项都在「不止课表」里维护，岛仔只读展示；事项的日期只是推进锚点。");
             });
         }
 
@@ -438,15 +442,18 @@ impl App {
 }
 
 /// NOS 待办只读行：状态点 + 标题 + 截止时刻 + 来源标签。
-fn nos_row(ui: &mut egui::Ui, item: &TodoItem, today: &str, dim: Color32) {
+fn nos_row(ui: &mut egui::Ui, item: &TodoItem, today: &str, dim: Color32, matter: bool) {
     let done = item.done_for(today);
     let due = item.due.as_deref().unwrap_or_default();
     let clock = due.get(11..16).unwrap_or("");
-    let blue = Color32::from_rgb(86, 156, 236);
+    let blue = if matter { Color32::from_rgb(255, 196, 61) } else { Color32::from_rgb(86, 156, 236) };
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 18.0), egui::Sense::hover());
         let center = rect.center();
-        if done {
+        if matter {
+            let rect = egui::Rect::from_center_size(center, egui::vec2(9.0, 9.0));
+            ui.painter().rect(rect, 2.0, if done { dim } else { blue }, egui::Stroke::NONE, egui::StrokeKind::Inside);
+        } else if done {
             ui.painter().circle(center, 4.0, Color32::from_rgb(48, 184, 92), egui::Stroke::NONE);
         } else {
             ui.painter().circle_stroke(center, 4.0, egui::Stroke::new(1.3_f32, blue));
@@ -454,7 +461,7 @@ fn nos_row(ui: &mut egui::Ui, item: &TodoItem, today: &str, dim: Color32) {
         let color = if done { dim } else { settings_color(ui.ctx(), Color32::from_gray(230), Color32::from_rgb(40, 44, 52)) };
         ui.label(RichText::new(item.text.as_str()).size(12.5).color(color));
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new("NOS").size(10.5).color(blue));
+            ui.label(RichText::new(if matter { "事项" } else { "NOS" }).size(10.5).color(blue));
             if !clock.is_empty() {
                 ui.label(RichText::new(format!("截止 {clock}")).size(10.5).color(dim));
             }

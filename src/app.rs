@@ -198,6 +198,10 @@ pub enum Cmd {
     WebdavPlayIndex(usize),
     /// 岛仔音乐页：切换顺序 / 乱序播放。
     WebdavToggleShuffle,
+    /// 直接按指定顺序从播放列表第一首起播。
+    WebdavPlayMode { shuffle: bool },
+    /// 终止本机 WebDAV 播放（不是暂停）。
+    WebdavStop,
     /// 在本机接手播放：向 NOS 抢占播放权，其它设备随即暂停。
     MusicClaim,
     /// 从别的设备接手：url 为空表示只抢播放权（系统播放器的曲目无法续播）。
@@ -220,6 +224,8 @@ pub enum Cmd {
     NosReconfigure,
     /// 立即刷新一次课表。
     NosRefresh,
+    /// 写入 NOS 生活数据（事项 / 宠物 / 资产），成功后自动重拉快照。
+    NosLifeWrite(crate::nos_life::Write),
     /// 测试课表服务器连接（令牌只在内存里传给工作线程）。
     NosTest(String, String),
     /// 启动本机 NOS Web 服务（独立 uvicorn 进程）。
@@ -898,6 +904,25 @@ pub struct App {
     pub nos_agenda: Option<crate::nos::Agenda>,
     /// NOS 待办：只读混排进待办页，不写回本机 todo.txt。
     pub nos_todos: Vec<model::TodoItem>,
+    /// NOS 事项：与待办同页混排，只读（长期推进，没有完成即结束的语义）。
+    pub nos_matters: Vec<model::TodoItem>,
+    /// 事项 / 待办 / 宠物 / 资产的原始只读快照（来自 NOS PAT 通道）。
+    pub nos_life: Option<crate::nos_life::Life>,
+    /// 生活数据最近一次错误；课表仍正常显示，这里单独提示。
+    pub nos_life_error: Option<String>,
+    /// 待办页的分栏：0 清单（事项 + 待办）/ 1 宠物 / 2 资产。
+    pub(crate) todo_view: u8,
+    /// 设置页「生活编辑」当前展开的分组：0 事项 / 1 宠物 / 2 资产。
+    pub(crate) life_edit_tab: u8,
+    /// 生活编辑表单草稿；egui 必须跨帧持有同一份可变缓冲。
+    pub(crate) matter_draft: crate::nos_life::MatterDraft,
+    pub(crate) pet_draft: crate::nos_life::PetDraft,
+    pub(crate) health_draft: crate::nos_life::HealthDraft,
+    pub(crate) account_draft: crate::nos_life::AccountDraft,
+    pub(crate) card_draft: crate::nos_life::CardDraft,
+    pub(crate) record_draft: crate::nos_life::RecordDraft,
+    /// 写操作失败提示（令牌缺 sync:write 时尤其需要看到）。
+    pub life_edit_error: Option<String>,
     /// 当前学期名（显示用）。
     pub(crate) nos_semester: String,
     /// 课表最近一次错误（设置页显示）。
@@ -944,6 +969,12 @@ impl App {
         let initial_lyrics=settings.lyrics_enabled;
         let initial_page=settings.page_order.iter().copied().find(|page|settings.visible_pages[*page]).unwrap_or(0);
         let weather=crate::weather::State::load(&settings.weather_city,settings.weather_position.as_ref());
+        // 离线时也先把上次拉到的 NOS 生活数据显示出来，联机后再覆盖。
+        let nos_life=crate::nos_life::Life::load();
+        let (cached_todos, cached_matters)=match &nos_life {
+            Some(life) => (Self::life_todos(life), Self::life_matters(life)),
+            None => (Vec::new(), Vec::new()),
+        };
         Self {
             opts,
             render_compat_running: settings.render_compat,
@@ -1051,7 +1082,19 @@ impl App {
             nos_events: Vec::new(),
             nos_breaks: Vec::new(),
             nos_agenda: None,
-            nos_todos: Vec::new(),
+            nos_todos: cached_todos,
+            nos_matters: cached_matters,
+            nos_life,
+            nos_life_error: None,
+            todo_view: 0,
+            life_edit_tab: 0,
+            matter_draft: Default::default(),
+            pet_draft: Default::default(),
+            health_draft: Default::default(),
+            account_draft: Default::default(),
+            card_draft: Default::default(),
+            record_draft: Default::default(),
+            life_edit_error: None,
             nos_semester: String::new(),
             nos_error: None,
             nos_server_status: crate::nos_server::Status::default(),
@@ -1443,18 +1486,54 @@ impl App {
         self.nos_breaks = agenda.events.iter().filter(|event| event.is_break())
             .filter_map(crate::calendar_ui::nos_meeting).collect();
         // NOS 待办 → 岛仔待办模型：只读展示，due 用「日期 + 时刻」，已完成的标记完成。
-        self.nos_todos = agenda.events.iter().filter(|event|event.is_todo()).map(|event|{
-            let due=if event.start_time.is_empty(){format!("{} 23:59",event.date)}else{format!("{} {}",event.date,event.start_time)};
-            let mut item=model::TodoItem::new(event.title.clone());
-            item.due=Some(due);
-            if event.todo_done(){item.done_on=Some(event.date.clone());}
-            // 不再由岛仔重复提醒：NOS 自己的提醒由服务端管理，避免双份。
-            item.reminded=true;
-            item
-        }).collect();
+        // 生活数据通道（全量待办 + 事项）已经灌过一次时不再覆盖：agenda 只带
+        // 7 天内有截止时刻的待办，会把无期限条目冲掉。
+        if self.nos_life.is_none() {
+            self.nos_todos = agenda.events.iter().filter(|event|event.is_todo()).map(|event|{
+                let due=if event.start_time.is_empty(){format!("{} 23:59",event.date)}else{format!("{} {}",event.date,event.start_time)};
+                let mut item=model::TodoItem::new(event.title.clone());
+                item.due=Some(due);
+                if event.todo_done(){item.done_on=Some(event.date.clone());}
+                // 不再由岛仔重复提醒：NOS 自己的提醒由服务端管理，避免双份。
+                item.reminded=true;
+                item
+            }).collect();
+        }
         self.nos_semester = agenda.current_semester().map(|s|s.name.clone()).unwrap_or_default();
         // 原始数据也要留着：常驻栏的「下一节课」直接用它（要按开始时刻筛选）。
         self.nos_agenda = Some(agenda);
+    }
+
+    /// NOS 待办 → 岛仔只读行。NOS 负责提醒与完成状态，岛仔不写回。
+    fn life_todos(life: &crate::nos_life::Life) -> Vec<model::TodoItem> {
+        life.todos.iter().map(|item| {
+            let mut row=model::TodoItem::new(item.title.clone());
+            let due=item.due_label();
+            if item.done() { row.done_on=Some(due.get(..10).unwrap_or("").to_string()); }
+            if !due.is_empty() { row.due=Some(due); }
+            row.reminded=true;
+            row
+        }).collect()
+    }
+
+    /// NOS 事项 → 岛仔只读行。事项的 `due_date` 只是「哪天要有个交代」的锚点，
+    /// 不把它当作硬截止，也不参与本机提醒。
+    fn life_matters(life: &crate::nos_life::Life) -> Vec<model::TodoItem> {
+        life.matters.iter().map(|item| {
+            let mut row=model::TodoItem::new(item.title.clone());
+            if !item.due_date.is_empty() { row.due=Some(format!("{} 23:59",item.due_date)); }
+            if item.done() { row.done_on=Some(item.due_date.clone()); }
+            row.reminded=true;
+            row
+        }).collect()
+    }
+
+    /// 收到一份 NOS 生活数据：事项与待办一起进待办页，宠物 / 资产进对应分栏。
+    pub fn set_nos_life(&mut self, life: crate::nos_life::Life) {
+        self.nos_todos=Self::life_todos(&life);
+        self.nos_matters=Self::life_matters(&life);
+        self.nos_life=Some(life);
+        self.nos_life_error=None;
     }
 
     /// 当前课表的下一节课（按现在时刻找）。
@@ -2153,7 +2232,7 @@ impl App {
                         let list=match self.page {
                             CALENDAR_PAGE if calendar_body=>Some((&mut self.calendar.view.first,calendar_max)),
                             4 if Rect::from_min_max(Pos2::new(196.0,31.0),Pos2::new(377.0,124.0)).contains(design_cursor)
-                                =>Some((&mut self.todo_first,self.todos.items.len().saturating_sub(3))),
+                                =>Some((&mut self.todo_first,(self.todos.items.len()+self.nos_todos.len()+self.nos_matters.len()).saturating_sub(3))),
                             3 if clipboard_body
                                 =>Some((&mut self.clip_first,self.clipboard.lock().items.len().saturating_sub(crate::pages::CLIP_ROWS))),
                             3 if !clipboard_tab && Rect::from_min_max(Pos2::new(36.0,28.0),Pos2::new(383.0,128.0)).contains(design_cursor)
@@ -3413,6 +3492,22 @@ impl App {
     }
 
     /// 正在缓冲时的进度（0..1）与曲名。整首下完才播，所以要让人看见在走。
+    /// WebDAV 播放器是否还持有可出声的引擎（下载中 / 播放中 / 暂停）。
+    /// 终止播放后引擎被丢弃，这里返回 false，停止按钮随即变灰。
+    pub fn webdav_active(&self) -> bool {
+        #[cfg(windows)]
+        {
+            use crate::webdav_player::Status;
+            self.webdav.engine.as_ref().is_some_and(|engine| {
+                matches!(engine.snapshot().status, Status::Downloading(_) | Status::Playing | Status::Paused)
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     pub fn webdav_buffering(&self) -> Option<(f32, String)> {
         #[cfg(windows)]
         {

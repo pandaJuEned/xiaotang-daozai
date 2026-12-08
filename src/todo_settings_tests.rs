@@ -94,6 +94,9 @@ fn settings_todo_tab_renders_editable_rows_and_nos_entries() {
     let mut nos = crate::model::TodoItem::new("写周报");
     nos.due = Some("2026-11-16 23:06".into());
     h.app.nos_todos = vec![nos];
+    let mut matter = crate::model::TodoItem::new("毕业论文");
+    matter.due = Some("2026-12-20 23:59".into());
+    h.app.nos_matters = vec![matter];
 
     let mut raster = crate::preview_raster::Raster::new(640, 760);
     for _ in 0..4 {
@@ -112,6 +115,8 @@ fn settings_todo_tab_renders_editable_rows_and_nos_entries() {
     assert!(texts.iter().any(|text| text == "今天还有 1 项"), "进度应按今天计算");
     assert!(texts.iter().any(|text| text == "写周报"), "NOS 待办也应列出");
     assert!(texts.iter().any(|text| text == "NOS"), "NOS 行要带来源标签");
+    assert!(texts.iter().any(|text| text == "毕业论文"), "NOS 事项应与待办同区列出");
+    assert!(texts.iter().any(|text| text == "事项"), "事项行要有独立标签");
     assert!(
         texts.iter().any(|text| text.contains("只读展示")),
         "NOS 区要说明只读，避免用户在这里找编辑入口"
