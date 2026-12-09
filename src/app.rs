@@ -944,6 +944,8 @@ pub struct App {
     /// 正在等待二次确认删除的设备 id（「所有设备」列表）。
     pub(crate) sync_delete_confirm: Option<String>,
     pub(crate) quota: crate::quota_ui::State,
+    /// 额度消耗历史：每个账号的时间序列，用于「日耗」与 NOS 汇总曲线。
+    pub(crate) quota_history: crate::quota_history::History,
     /// 天气页的当前数据与后台拉取状态。
     pub(crate) weather: crate::weather::State,
     pub(crate) updates: crate::updates::State,
@@ -1106,6 +1108,7 @@ impl App {
             sync_name_draft: None,
             sync_delete_confirm: None,
             quota: crate::quota_ui::State::load(),
+            quota_history: crate::quota_history::History::load(),
             weather,
             updates: Default::default(),
             resident: Default::default(), resident_power:(None,false),
@@ -1446,7 +1449,98 @@ impl App {
                     .and_then(|_| self.webdav_current_url())
                     .unwrap_or_default(),
             }),
+            quota: self.quota_presence(),
         }
+    }
+
+    /// 额度摘要：本机所有已启用账号的余额、窗口与限流，供 NOS 汇总多台设备。
+    /// presence 有 8 KB 上限，这里主动截断（最多 12 个账号、每人 2 个窗口）并压短文字。
+    fn quota_presence(&self) -> Option<crate::sync::PresenceQuota> {
+        if !self.quota.config.enabled || self.quota.config.accounts.is_empty() {
+            return None;
+        }
+        let now = chrono::Local::now().timestamp();
+        let short = |text: &str, limit: usize| -> String {
+            let mut out: String = text.chars().take(limit).collect();
+            if text.chars().count() > limit {
+                out.push('…');
+            }
+            out
+        };
+        let mut accounts = Vec::new();
+        for index in self.quota.config.ordered_indices(false) {
+            if accounts.len() >= 12 {
+                break;
+            }
+            let account = &self.quota.config.accounts[index];
+            if !account.enabled {
+                continue;
+            }
+            let snapshot = self
+                .quota
+                .rows
+                .get(&account.id)
+                .and_then(|row| row.as_ref().ok());
+            let balance = snapshot
+                .and_then(|s| {
+                    s.wallet
+                        .as_ref()
+                        .map(|wallet| {
+                            let primary = wallet.primary();
+                            format!("{} {}", primary.currency, primary.compact())
+                        })
+                        .or_else(|| s.credits.as_ref().map(|credits| format!("{} 积分", credits.compact())))
+                        .or_else(|| s.relay.as_ref().map(|relay| relay.compact()))
+                })
+                .unwrap_or_default();
+            let mut windows = Vec::new();
+            if let Some(snapshot) = snapshot {
+                for window in snapshot.rings().into_iter().take(2) {
+                    windows.push(crate::sync::PresenceQuotaWindow {
+                        label: short(&window.label, 12),
+                        remaining: window.remaining.clamp(0.0, 100.0),
+                        reset: window.reset.unwrap_or(0),
+                        amount: window
+                            .amount
+                            .as_ref()
+                            .map(|amount| short(&amount.full(), 24))
+                            .unwrap_or_default(),
+                    });
+                }
+            }
+            let limit = self.quota.limits.active(&account.id, now).map(|item| {
+                crate::sync::PresenceQuotaLimit {
+                    model: short(&item.model, 24),
+                    reset_at: item.reset_at,
+                }
+            });
+            accounts.push(crate::sync::PresenceQuotaAccount {
+                provider: account.provider.name().to_string(),
+                alias: short(&account.alias, 16),
+                plan: snapshot.map(|s| short(&s.plan, 16)).unwrap_or_default(),
+                balance: short(&balance, 24),
+                windows,
+                limit,
+                // 快照时间：让人看出这台设备的额度是不是还新鲜。
+                age: snapshot
+                    .filter(|s| s.at > 0)
+                    .map(|s| (now - s.at).max(0))
+                    .unwrap_or(0),
+                // 最近消耗点：NOS 落库画曲线用，控制在 12 个以内避免撑爆 presence。
+                history: self
+                    .quota_history
+                    .recent(&account.id, crate::quota_history::UPLOAD_POINTS)
+                    .iter()
+                    .map(|point| crate::sync::PresenceQuotaPoint {
+                        at: point.at,
+                        balance: short(&point.balance, 24),
+                        remaining: point.remaining,
+                        window: short(&point.window, 12),
+                    })
+                    .collect(),
+            });
+        }
+        (!accounts.is_empty()).then_some(crate::sync::PresenceQuota { accounts, at: now })
     }
 
     /// 同步配置：地址来自设置，令牌来自凭据管理器，设备身份来自 `device.json`。

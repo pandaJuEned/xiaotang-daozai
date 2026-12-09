@@ -417,7 +417,27 @@ impl App {
     pub fn quota_event(&mut self,event:quota::Event){
         let id=event.id.clone();
         self.quota.receive(event);
+        self.quota_record_history(&id);
         self.quota_notice_reset(&id);
+    }
+
+    /// 刷新成功后记一笔额度历史：余额文字 + 主窗口剩余，供「日耗」与 NOS 曲线。
+    fn quota_record_history(&mut self,id:&str){
+        let Some(Ok(snapshot))=self.quota.rows.get(id) else{return;};
+        if snapshot.at<=0{return;}
+        let balance=snapshot.wallet.as_ref().map(|wallet|{let primary=wallet.primary();format!("{} {}",primary.currency,primary.compact())})
+            .or_else(||snapshot.credits.as_ref().map(|credits|format!("{} 积分",credits.compact())))
+            .or_else(||snapshot.relay.as_ref().map(|relay|relay.compact()))
+            .unwrap_or_default();
+        let primary=snapshot.rings().first().map(|window|(window.label.clone(),window.remaining));
+        let point=crate::quota_history::Point{
+            at:snapshot.at,
+            balance,
+            remaining:primary.as_ref().map(|(_,remaining)|*remaining),
+            window:primary.map(|(label,_)|label).unwrap_or_default(),
+        };
+        self.quota_history.record(id,point);
+        self.quota_history.save();
     }
     /// 重置后提醒一次：窗口翻页、且上一次确实快用完了，才值得说一句。
     /// 没用过的窗口每 5 小时都会翻页，一律不提醒——否则就成了定时噪音。
@@ -540,6 +560,14 @@ impl App {
                     else if a.provider==Provider::Claude{format!("本地记录 · {time}")}
                     else if let Some(wallet)=&s.wallet{let b=wallet.primary();if wallet.balances.len()>1{let other=wallet.balances.iter().find(|other|other.currency!=b.currency).unwrap();format!("另有 {} {} · {time}",other.currency,other.full(other.total))}else{format!("{} · {time} 更新",b.currency)}}
                     else{format!("{time} 更新")};
+                // 24 小时变化：余额掉了多少、窗口剩余掉了几个百分点，写在同一行尾巴上。
+                let trend=self.quota_history.daily_change(&a.id,chrono::Local::now().timestamp()).map(|(balance,remaining)|{
+                    let mut parts=Vec::new();
+                    if let Some(delta)=balance{parts.push(format!("日耗 {}{:.2}",if delta<=0.0{"-"}else{"+"},delta.abs()));}
+                    if let Some(delta)=remaining{parts.push(format!("窗口 {:+.0}%",delta));}
+                    parts.join(" · ")
+                }).filter(|text|!text.is_empty());
+                let status=trend.map(|trend|format!("{status} · {trend}")).unwrap_or(status);
                 let x=if a.provider.balance(){125.0}else{157.0};let width=357.0-x;let y=154.0;
                 c.centered_text(x,y,&c.fit(&status,10.0,W::Regular,width),10.0,W::Regular,if stale.is_some()&&!busy{Color32::from_rgb(255,166,77)}else{theme::DIM},H::Left);
                 c.hit(x,y-6.0,width,8.0,("quota-update-time",&a.id)).on_hover_text(if let Some(reason)=stale{format!("{status}\n{reason}")}else{status});

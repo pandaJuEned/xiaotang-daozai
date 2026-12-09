@@ -45,6 +45,7 @@ pub mod webdav_ui;
 pub mod renderer;
 pub mod otp;
 pub mod quota;
+pub mod quota_history;
 mod quota_limit;
 mod quota_ui;
 pub mod weather;

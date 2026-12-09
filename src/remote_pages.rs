@@ -11,9 +11,63 @@ use crate::app::{App, Env, REMOTE_PAGE};
 use crate::paint::{self, Card, H};
 use crate::theme::{self, W};
 
+/// 一台设备的额度摘要，压成一行：`甲 · WorkBuddy 3044 积分 · 5 小时 78%`。
+/// 多个账号用「 / 」隔开，最多三个——异地卡只够一行，完整明细在 NOS。
+fn remote_quota_text(quota: Option<&crate::sync::PresenceQuota>) -> String {
+    let Some(quota) = quota.filter(|quota| !quota.accounts.is_empty()) else {
+        return "AI 额度：对方未上报".into();
+    };
+    let now = chrono::Local::now().timestamp();
+    let items: Vec<String> = quota
+        .accounts
+        .iter()
+        .take(3)
+        .map(|account| {
+            let name = if account.alias.trim().is_empty() {
+                account.provider.clone()
+            } else {
+                format!("{} {}", account.alias, account.provider)
+            };
+            let mut parts = vec![name];
+            if !account.balance.trim().is_empty() {
+                parts.push(account.balance.clone());
+            }
+            if let Some(window) = account.windows.first() {
+                let value = if window.amount.trim().is_empty() {
+                    format!("{:.0}%", window.remaining)
+                } else {
+                    window.amount.clone()
+                };
+                parts.push(format!("{} {value}", window.label));
+            }
+            if let Some(limit) = &account.limit {
+                let rest = limit.reset_at - now;
+                parts.push(if rest > 0 {
+                    format!("限流 {} 后恢复", crate::quota_limit::remaining_text(limit.reset_at, now))
+                } else {
+                    "限流已到点".into()
+                });
+            }
+            parts.join(" · ")
+        })
+        .collect();
+    let mut text = format!("AI 额度 · {}", items.join(" / "));
+    if quota.accounts.len() > 3 {
+        text.push_str(&format!(" · 另有 {} 个", quota.accounts.len() - 3));
+    }
+    if quota.at > 0 {
+        let age = (now - quota.at).max(0);
+        if age >= 120 {
+            text.push_str(&format!(" · {} 分钟前", age / 60));
+        }
+    }
+    text
+}
+
 const LEFT: f32 = 42.0;
 const RIGHT: f32 = 376.0;
-const ROW_H: f32 = 82.0;
+/// 一行卡片：设备名 / 天气 / 监控 / AI 额度四项，比只报天气时高 18。
+const ROW_H: f32 = 100.0;
 const PER_PAGE: usize = 2;
 
 impl App {
@@ -155,8 +209,24 @@ impl App {
                 theme::GRAY,
                 H::Left,
             );
+            // 第四行：对方登录的 AI 账号额度（余额 + 最近一个窗口 + 限流时刻）。
+            // 多台设备各登各的账号时，这一行就是「谁还有多少额度」的答案。
+            let quota_text = remote_quota_text(presence.quota.as_ref());
+            c.text(
+                LEFT + 12.0,
+                y + 82.0,
+                &c.fit(&quota_text, 10.0, W::Regular, 312.0),
+                10.0,
+                W::Regular,
+                if presence.quota.as_ref().is_some_and(|q| q.accounts.iter().any(|a| a.limit.is_some())) {
+                    Color32::from_rgb(255, 166, 77)
+                } else {
+                    theme::GRAY
+                },
+                H::Left,
+            );
             // 异地卡片不再显示音乐播放情况：音乐的跨设备接力有自己的通道，
-            // 这里只保留天气、监控、电池与提醒。
+            // 这里只保留天气、监控、电池、提醒与 AI 额度。
             if c.live && hit.clicked() {
                 self.remote_monitor_open = true;
             }

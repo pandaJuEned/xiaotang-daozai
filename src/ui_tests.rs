@@ -8693,3 +8693,65 @@ fn remote_music_shows_lyrics_with_ring_progress(){
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("我用眼光去追"))),"他机播放应显示歌词行");
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="REDBRICK-GPD 正在播放")),"应显示设备名");
 }
+
+#[test]
+fn presence_uploads_ai_quota_for_all_enabled_accounts(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    // 两个账号：一个有余额与窗口，一个只有窗口；都应出现在 presence.quota 里。
+    let mut config=h.app.quota.config.clone();
+    config.enabled=true;
+    config.accounts=vec![
+        crate::quota::Account{id:"a1".into(),provider:crate::quota::Provider::WorkBuddy,alias:"甲".into(),
+            source:"a.json".into(),slot:None,enabled:true,pinned:false},
+        crate::quota::Account{id:"a2".into(),provider:crate::quota::Provider::Claude,alias:"乙".into(),
+            source:"b.json".into(),slot:None,enabled:true,pinned:false},
+    ];
+    h.app.quota.config=config;
+    h.app.quota.rows.insert("a1".into(),Ok(crate::quota::Snapshot{
+        plan:"Pro".into(),
+        windows:vec![crate::quota::Window{label:"5 小时".into(),seconds:Some(18000),remaining:78.0,reset:Some(1796999999),amount:None}],
+        at:chrono::Local::now().timestamp(),credits:Some(crate::quota::workbuddy::Credits{remaining:3044.0,packages:vec![]}),..Default::default()}));
+    h.app.quota.rows.insert("a2".into(),Ok(crate::quota::Snapshot{
+        plan:String::new(),
+        windows:vec![crate::quota::Window{label:"本周".into(),seconds:Some(604800),remaining:42.0,reset:Some(1797999999),amount:None}],
+        at:chrono::Local::now().timestamp(),..Default::default()}));
+    let presence=h.app.presence_out();
+    // JSON 体积必须能塞进 NOS 的 8 KB presence 上限（先量体积，再把 quota 取出来）。
+    let raw=serde_json::to_string(&presence).unwrap();
+    assert!(raw.len()<8*1024,"presence 超 8 KB：{}",raw.len());
+    let quota=presence.quota.expect("启用了额度且有账号时应上报");
+    assert_eq!(quota.accounts.len(),2,"两个启用账号都要上报");
+    // 顺序跟随额度页的排序规则（WorkBuddy 靠后），按别名取更稳妥。
+    let workbuddy=quota.accounts.iter().find(|a|a.alias=="甲").expect("应包含甲");
+    assert_eq!(workbuddy.provider,"WorkBuddy");
+    assert!(!workbuddy.balance.is_empty(),"余额应带上：{}",workbuddy.balance);
+    assert!(workbuddy.balance.contains("3.04")||workbuddy.balance.contains("3044"),
+        "余额应能看出 3044：{}",workbuddy.balance);
+    assert_eq!(workbuddy.windows.len(),1);
+    assert!(workbuddy.windows[0].remaining>70.0);
+    assert!(quota.accounts.iter().any(|a|a.alias=="乙"&&a.provider=="Claude"));
+}
+
+#[test]
+fn presence_quota_history_points_are_uploaded(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    let mut config=h.app.quota.config.clone();
+    config.enabled=true;
+    config.accounts=vec![crate::quota::Account{id:"a1".into(),provider:crate::quota::Provider::WorkBuddy,
+        alias:"甲".into(),source:"a.json".into(),slot:None,enabled:true,pinned:false}];
+    h.app.quota.config=config;
+    let now=chrono::Local::now().timestamp();
+    for i in 0..3 {
+        h.app.quota_history.record("a1",crate::quota_history::Point{
+            at:now-7200+i*3600,balance:format!("{} 积分",3000-i*100),
+            remaining:Some(80.0-i as f32*5.0),window:"5 小时".into()});
+    }
+    let presence=h.app.presence_out();
+    let quota=presence.quota.expect("应上报额度");
+    let points=&quota.accounts[0].history;
+    assert_eq!(points.len(),3,"三个历史点都应随 presence 上传");
+    assert_eq!(points[0].balance,"3000 积分");
+    assert!(points[2].remaining.unwrap()<points[0].remaining.unwrap());
+}

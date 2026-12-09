@@ -1,6 +1,6 @@
 [package]
 name = "daozai"
-version = "0.8.9"
+version = "0.9.0"
 edition = "2021"
 license = "MIT"
 description = "岛仔：Windows 顶部的桌面伙伴与信息岛"

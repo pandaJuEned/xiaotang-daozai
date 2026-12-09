@@ -789,6 +789,85 @@ pub struct PresenceOut {
     /// 正在播放的媒体来源与曲目，方便其他设备知道谁在用哪台机器听什么。
     #[serde(default)]
     pub music: Option<PresenceMusic>,
+    /// 本机 AI 账号额度摘要：多台设备可能登不同账号，NOS 汇总后一屏看全。
+    /// 只报展示用的数值（账号别名 / 余额 / 窗口剩余 / 限流时刻），不含任何令牌或 Cookie。
+    #[serde(default)]
+    pub quota: Option<PresenceQuota>,
+}
+
+/// 一台设备上的全部 AI 账号额度摘要。presence 有 8 KB 上限，调用方需自行截断。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct PresenceQuota {
+    #[serde(default)]
+    pub accounts: Vec<PresenceQuotaAccount>,
+    /// 采集时刻（Unix 秒），NOS 用它判断这份额度多久没更新。
+    #[serde(default)]
+    pub at: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct PresenceQuotaAccount {
+    /// 服务商中文名（WorkBuddy / Claude / Kiro …）。
+    #[serde(default)]
+    pub provider: String,
+    /// 用户起的账号别名（甲 / 乙 / 公司号），跨设备辨认主要靠它。
+    #[serde(default)]
+    pub alias: String,
+    /// 套餐或计划名（如「Pro」「团队版」），没有就空。
+    #[serde(default)]
+    pub plan: String,
+    /// 余额文字（「¥ 12.34」「3044 积分」），没有余额的账号为空。
+    #[serde(default)]
+    pub balance: String,
+    /// 额度窗口（5 小时 / 本周 …），最多两个，与岛上常驻栏一致。
+    #[serde(default)]
+    pub windows: Vec<PresenceQuotaWindow>,
+    /// 手动记下的限流记录：模型与恢复时刻。
+    #[serde(default)]
+    pub limit: Option<PresenceQuotaLimit>,
+    /// 距今多久没刷新（秒）；0 表示刚刚更新。
+    #[serde(default)]
+    pub age: i64,
+    /// 最近的消耗采样点（升序，最多 `quota_history::UPLOAD_POINTS` 个）。
+    /// NOS 拿它落库画曲线；不带点位时为空数组，旧版本设备也能正常解析。
+    #[serde(default)]
+    pub history: Vec<PresenceQuotaPoint>,
+}
+
+/// 一个额度采样点：时间 + 余额文字 + 主窗口剩余。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct PresenceQuotaPoint {
+    #[serde(default)]
+    pub at: i64,
+    #[serde(default)]
+    pub balance: String,
+    #[serde(default)]
+    pub remaining: Option<f32>,
+    #[serde(default)]
+    pub window: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct PresenceQuotaWindow {
+    #[serde(default)]
+    pub label: String,
+    /// 剩余百分比 0..100。
+    #[serde(default)]
+    pub remaining: f32,
+    /// 重置时刻（Unix 秒），0 表示未知。
+    #[serde(default)]
+    pub reset: i64,
+    /// 数值型额度的剩余 / 总额文字（如「904 / 1000」）。
+    #[serde(default)]
+    pub amount: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct PresenceQuotaLimit {
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub reset_at: i64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
