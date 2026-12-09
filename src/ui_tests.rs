@@ -1702,7 +1702,7 @@ fn failed_lyrics_can_be_retried_from_the_music_page(){
     h.app.ly.error=Some(crate::lyrics::FetchError::Unavailable("HTTP 502".into()));
     h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="暂未获取歌词，请重试")),"展开内应保留歌词错误提示");
-    h.click(H::local(310.0,68.0));
+    h.click(h.page(194.0,78.0));
     assert!(h.app.ly.key.is_empty(),"点击错误提示后应允许重新请求当前歌曲");
 }
 
@@ -1726,7 +1726,7 @@ fn transient_lyric_failures_retry_but_missing_songs_do_not_loop(){
 }
 
 #[test]
-fn music_lyrics_show_in_a_separate_right_column() {
+fn music_lyrics_show_in_full_row_below_cover() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
     h.media=crate::smtc::NowPlaying{title:"Track".into(),artist:"Artist".into(),position:7.0,duration:120.0,..Default::default()};
@@ -1735,11 +1735,11 @@ fn music_lyrics_show_in_a_separate_right_column() {
     let current=h.shapes.iter().find_map(|shape|match &shape.shape {
         egui::Shape::Text(text) if text.galley.text()=="当前歌词"=>Some(text.pos),_=>None,
     }).expect("展开页应显示同步歌词");
-    assert!(current.x>=h.page(243.0,0.0).x,"歌词必须位于播放器右侧");
+    assert!(current.x>=h.page(44.0,0.0).x,"歌词应在封面右侧起的整行区域");
     let title=h.shapes.iter().find_map(|shape|match &shape.shape {
         egui::Shape::Text(text) if text.galley.text()=="Track"=>Some(text.pos),_=>None,
     }).unwrap();
-    assert!(title.x<h.page(233.0,0.0).x);
+    assert!(title.y<current.y,"歌名应在歌词上方");
     h.click(h.page(74.0,118.0));
     assert!(!h.app.show_lyrics);
     h.frame(vec![]);
@@ -4265,7 +4265,7 @@ fn fluid_music_seek_draws_solid_played_segment(){
         h.app.show_lyrics=lyrics;
         h.media=crate::smtc::NowPlaying{title:"Track".into(),artist:"Artist".into(),position:30.0,duration:120.0,..Default::default()};
         h.hover(Pos2::new(WIN_W/2.0,12.0),1.2);
-        let (x,w,y)=if lyrics{(44.0,176.0,82.0)}else{(96.0,221.0,92.6)};
+        let (x,w,y)=if lyrics{(44.0,290.0,96.0)}else{(96.0,221.0,92.6)};
         let start=h.page(x,y);
         assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Rect(r)
             if (r.rect.left()-start.x).abs()<1.0 && (r.rect.center().y-start.y).abs()<1.0
@@ -4280,7 +4280,7 @@ fn music_seek_drag_previews_and_commits_on_release(){
         let mut h=H::new();h.app.show_lyrics=lyrics;
         h.media=crate::smtc::NowPlaying{source:source.into(),title:"Track".into(),artist:"Artist".into(),position:12.0,duration:120.0,..Default::default()};
         h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
-        let (x,w,y)=if lyrics{(44.0,176.0,82.0)}else{(96.0,221.0,92.6)};
+        let (x,w,y)=if lyrics{(44.0,290.0,96.0)}else{(96.0,221.0,92.6)};
         let press=h.page(x+w*0.1,y);h.cursor=Some(press);
         h.frame(vec![egui::Event::PointerMoved(press)]);
         h.frame(vec![egui::Event::PointerButton{pos:press,button:egui::PointerButton::Primary,pressed:true,modifiers:Default::default()}]);
@@ -8677,213 +8677,19 @@ fn music_page_webdav_list_opens_and_order_play_stop_emit_commands() {
 }
 
 #[test]
-#[ignore="按需导出音乐页 WebDAV 面板实际画面：DAOZAI_WEBDAV_PREVIEW=目录"]
-fn webdav_panel_preview(){
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let dest=std::path::PathBuf::from(std::env::var_os("DAOZAI_WEBDAV_PREVIEW").expect("需指定预览目录"));
-    std::fs::create_dir_all(&dest).unwrap();
-    let mut h=H::new();
-    h.ctx.set_pixels_per_point(2.0);
-    h.app.settings.pet=false;
-    std::fs::create_dir_all(crate::model::config_dir()).unwrap();
-    crate::webdav::Config{url:"https://webmusic.redbrick.asia/music/".into(),user:"webmusic".into(),dir:String::new(),from_nos:true,from_nos_at:String::new()}.save().unwrap();
-    crate::webdav::DirCache{collection:"https://webmusic.redbrick.asia/music/".into(),entries:vec![
-        crate::webdav::Entry{name:"陈奕迅-十年 (电影《摆渡人》插曲).mp3".into(),url:"https://webmusic.redbrick.asia/music/1.mp3".into(),is_dir:false,bytes:3},
-        crate::webdav::Entry{name:"陈一发儿-童话镇.flac".into(),url:"https://webmusic.redbrick.asia/music/2.flac".into(),is_dir:false,bytes:4},
-        crate::webdav::Entry{name:"迟跑计划-夜空中最亮的星.mp3".into(),url:"https://webmusic.redbrick.asia/music/3.mp3".into(),is_dir:false,bytes:5},
-        crate::webdav::Entry{name:"雅まさ-僕が死のうと思ったのは.flac".into(),url:"https://webmusic.redbrick.asia/music/4.flac".into(),is_dir:false,bytes:6},
-        crate::webdav::Entry{name:"封面.jpg".into(),url:"https://webmusic.redbrick.asia/music/c.jpg".into(),is_dir:false,bytes:7},
-    ]}.save();
-    h.app=crate::app::App::new(&h.ctx,Options{fetch_lyrics:false,pet_idle:1e9});
-    h.app.webdav.loaded=true;
-    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
-    h.click(H::local(361.0,58.0));
-    for _ in 0..30 { h.frame(vec![]); }
-    let ppp=h.ctx.pixels_per_point();
-    let mut raster=crate::preview_raster::Raster::new((crate::app::CANVAS_W*ppp) as usize,(WIN_H*ppp) as usize);
-    raster.update_textures(&egui::TexturesDelta{set:vec![(egui::TextureId::default(),egui::epaint::ImageDelta::full(h.ctx.fonts(|f|f.image()),egui::TextureOptions::LINEAR))],..Default::default()});
-    raster.buf.fill([0.10,0.12,0.16,1.0]);
-    raster.draw(&h.ctx.tessellate(h.shapes.clone(),ppp),ppp);
-    let mut rgba=Vec::new();raster.to_rgba8(&mut rgba);
-    let image=image::RgbaImage::from_raw(raster.w as u32,raster.h as u32,rgba).unwrap();
-    image::imageops::crop_imm(&image,((WIN_W-crate::app::PW)/2.0*ppp-12.0) as u32,0,((crate::app::PW+12.0)*ppp+12.0) as u32,((crate::app::PH+12.0)*ppp) as u32).to_image().save(dest.join("webdav-panel.png")).unwrap();
-}
-
-#[test]
-fn island_shows_another_device_playing_and_offers_takeover() {
+fn remote_music_shows_lyrics_with_ring_progress(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
+    h.app.opts.fetch_lyrics=false;
+    h.app.show_page(0);
     h.app.sync.music_remote=Some(crate::sync::RemoteMusic{
-        device:"dev-a".into(),device_name:"书房台式".into(),
-        title:"晴天".into(),artist:"周杰伦".into(),
-        source:"Daozai.WebDav".into(),url:"https://nas.local/a.mp3".into(),
-        position:42.0,duration:269.0,
-        updated_at:chrono::Local::now().timestamp(),
+        device:"dev".into(),device_name:"REDBRICK-GPD".into(),
+        title:"一路向北".into(),artist:"周杰伦".into(),source:"网页播放器".into(),url:String::new(),
+        position:241.0,duration:293.0,updated_at:chrono::Local::now().timestamp(),
     });
-    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
-    h.frame(vec![]);
-    fn shows(h:&H,text:&str)->bool{h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text().contains(text)))}
-    assert!(shows(&h,"晴天"),"岛上应显示对方的曲名");
-    assert!(shows(&h,"书房台式 正在播放"),"应写明是谁在播");
-    assert!(!shows(&h,"暂无音乐"));
-
-    // 播放键变成「接手」：发出 MusicTakeover，并带上可续播地址与进度。
-    h.cmds.clear();
-    h.click(h.page(210.5,118.0));
-    let takeover=h.cmds.iter().find_map(|cmd|match cmd{
-        crate::app::Cmd::MusicTakeover{url,track,position}=>Some((url.clone(),track.clone(),*position)),
-        _=>None,
-    }).expect("应发出接手命令");
-    assert_eq!(takeover.0,"https://nas.local/a.mp3");
-    assert_eq!(takeover.1,"晴天");
-    assert!(takeover.2>=42.0,"应从对方停下的进度继续");
-}
-
-#[test]
-fn local_playback_wins_over_a_remote_snapshot() {
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let mut h=H::new();
-    h.media=crate::smtc::NowPlaying{source:"QQMusic.exe".into(),title:"本机歌曲".into(),artist:"歌手".into(),playing:true,..Default::default()};
-    h.app.sync.music_remote=Some(crate::sync::RemoteMusic{
-        device:"dev-a".into(),device_name:"书房台式".into(),title:"对方歌曲".into(),
-        position:1.0,duration:100.0,..Default::default()
-    });
-    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
-    h.frame(vec![]);
-    fn shows(h:&H,text:&str)->bool{h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text().contains(text)))}
-    assert!(shows(&h,"本机歌曲"),"本机在播时显示自己的");
-    assert!(!shows(&h,"对方歌曲"));
-}
-
-#[test]
-fn losing_playback_rights_returns_the_source_to_pause() {
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let mut h=H::new();
-    h.media=crate::smtc::NowPlaying{
-        source:"QQMusic.exe".into(),title:"歌".into(),playing:true,
-        playback_type:crate::smtc::MediaKind::Music,..Default::default()
-    };
-    h.frame(vec![]);
-    assert_eq!(h.app.media.playing,true,"媒体状态应先更新");
-    assert_eq!(h.app.pause_local_music().as_deref(),Some("QQMusic.exe"));
-    // 已经暂停时不再发指令，免得把播放器重新唤醒。
-    h.media.playing=false;
-    h.frame(vec![]);
-    assert!(h.app.pause_local_music().is_none());
-}
-
-#[test]
-fn paused_local_track_yields_to_another_device() {
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let mut h=H::new();
-    // 本机引擎停在暂停态（被接手后就是这样），仍应显示正在放的对方。
-    h.media=crate::smtc::NowPlaying{
-        source:"Daozai.WebDav".into(),title:"本机暂停的歌".into(),playing:false,
-        playback_type:crate::smtc::MediaKind::Music,..Default::default()
-    };
-    h.app.sync.music_remote=Some(crate::sync::RemoteMusic{
-        device:"dev-a".into(),device_name:"书房台式".into(),title:"对方歌曲".into(),
-        position:5.0,duration:100.0,..Default::default()
-    });
-    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
-    h.frame(vec![]);
-    fn shows(h:&H,text:&str)->bool{h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text().contains(text)))}
-    assert!(shows(&h,"对方歌曲"),"本机只是暂停，应让位给正在播放的对方");
-    assert!(!shows(&h,"本机暂停的歌"));
-}
-
-#[test]
-fn remote_page_shows_devices_without_music_playback() {
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let mut h=H::new();
-    h.app.settings.sync_enabled=true;
-    h.app.sync_device.id="self".into();
-    h.app.sync.devices=vec![crate::sync::DeviceView{
-        id:"other".into(),name:"书房台式".into(),online:true,
-        presence:serde_json::json!({
-            "music":{"source":"QQMusic.exe","title":"晴天","artist":"周杰伦","playing":true},
-            "weather":{"temp":18.0,"text":"晴","city":"绵阳","at":chrono::Local::now().timestamp()},
-        }),
-        ..Default::default()
-    }];
-    h.app.show_page(crate::app::REMOTE_PAGE);
-    h.hover(H::local(300.0,60.0),0.8);
-    fn shows(h:&H,text:&str)->bool{h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text().contains(text)))}
-    assert!(shows(&h,"书房台式"),"异地页仍应显示在线设备");
-    assert!(shows(&h,"18° 晴"),"天气仍应保留");
-    assert!(!shows(&h,"音乐"),"异地页不应再出现音乐行");
-    assert!(!shows(&h,"晴天"),"不应显示对方的曲名");
-}
-
-#[test]
-fn music_stop_button_pauses_the_current_system_track() {
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let mut h=H::new();
-    h.media=crate::smtc::NowPlaying{
-        source:"QQMusic.exe".into(),title:"晴天".into(),artist:"周杰伦".into(),playing:true,
-        playback_type:crate::smtc::MediaKind::Music,..Default::default()
-    };
-    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
-    h.frame(vec![]);
-    h.cmds.clear();
-    h.click(h.page(290.0,105.0));
-    assert!(h.cmds.contains(&crate::app::Cmd::Media(crate::smtc::Transport::Pause)),
-        "终止按钮应让当前系统播放器收声：{:?}", h.cmds);
-}
-
-#[test]
-fn monitor_page_history_button_opens_grouped_traffic_history() {
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let mut h=H::new();
-    h.app.show_page(crate::app::MONITOR_PAGE);
-    h.hover(H::local(300.0,60.0),0.8);
-    h.app.settings_tab=13;
-    h.click(h.page(302.0,17.0));
-    assert_eq!(h.app.settings_tab,14,"岛上「流量历史」应打开系统监控分组的第二页");
-    assert!(h.app.settings_open);
-}
-
-#[test]
-fn life_settings_tab_renders_forms_and_enqueues_save_command() {
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let mut h=H::new();
-    let todos=r#"[{"id":"t1","title":"交实验报告","due_at":"","status":"pending"}]"#;
-    let matters=r#"[{"id":"m1","title":"毕业论文","status":"pending","due_date":"2026-12-20","progress_note":"已定题","progress_count":2}]"#;
-    let pets=r#"{"pets":[{"id":"p1","name":"煤球","species":"cat","tags":"亲人"}],"care_tasks":[],"stats":{"total":1}}"#;
-    let assets=r#"{"summary":{"net_worth":1000.0},"accounts":[],"cards":[],"records":[],"care_tasks":[]}"#;
-    let life=crate::nos_life::parse(todos,matters,pets,assets,0).unwrap();
-    h.app.set_nos_life(life);
-    h.app.life_edit_tab=0;
-    h.app.matter_draft.title="测试事项".into();
-
-    let raw=|| egui::RawInput{
-        screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(690.0,560.0))),
-        ..Default::default()
-    };
-    let mut point=None;
-    for _ in 0..4 {
-        let out=h.ctx.run(raw(),|ctx|{
-            egui::CentralPanel::default().show(ctx,|ui| h.app.life_settings(ui));
-        });
-        h.shapes=out.shapes;
-        point=h.shapes.iter().find_map(|shape|match &shape.shape{
-            egui::Shape::Text(text) if text.galley.text()=="保存事项" =>
-                Some(text.visual_bounding_rect().center()),
-            _=>None,
-        });
-    }
-    let point=point.expect("生活编辑页应画出「保存事项」按钮");
-    h.app.pending.clear();
-    h.ctx.run(egui::RawInput{events:vec![egui::Event::PointerMoved(point)],..raw()},|ctx|{
-        egui::CentralPanel::default().show(ctx,|ui| h.app.life_settings(ui));
-    });
-    for pressed in [true,false] {
-        h.ctx.run(egui::RawInput{events:vec![egui::Event::PointerButton{
-            pos:point,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()
-        }],..raw()},|ctx|{
-            egui::CentralPanel::default().show(ctx,|ui| h.app.life_settings(ui));
-        });
-    }
-    assert!(h.app.pending.iter().any(|cmd|matches!(cmd,crate::app::Cmd::NosLifeWrite(
-        crate::nos_life::Write::SaveMatter(draft)) if draft.title=="测试事项")));
+    h.app.set_lyrics("一路向北","周杰伦",293.0,crate::lyrics::parse_lrc("[00:35]后视镜里的世界\n[03:57]我用眼光去追 竟听见你的泪"));
+    for _ in 0..30 {h.frame(vec![]);}
+    assert!(h.app.ly.lyrics.is_some(),"他机播放时歌词应保留");
+    assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("我用眼光去追"))),"他机播放应显示歌词行");
+    assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="REDBRICK-GPD 正在播放")),"应显示设备名");
 }

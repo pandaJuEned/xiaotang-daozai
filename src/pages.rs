@@ -73,12 +73,33 @@ impl App {
             _=>(np.title.clone(),np.artist.clone(),np.position,np.duration,np.playing),
         };
         let shown=has||remote_only||buffering.is_some();
-        let with_lyrics=has && self.show_lyrics;
+        // 本机播放和他机播放都用「封面下方整行歌词」布局；他机也显示歌词。
+        let with_lyrics=(has||remote_only) && self.show_lyrics;
         let ctx=c.ui.ctx().clone();
         let playing_t=ctx.animate_bool_with_time(egui::Id::new("np-playing"),np.playing,0.22);
-        let art_size=if with_lyrics {44.0}else{62.0};
-        let art_y=if with_lyrics {23.0}else{13.0};
-        if let Some((image,texture))=&self.music_artwork {
+        let art_size=if with_lyrics {40.0}else{62.0};
+        let art_y=if with_lyrics {18.0}else{13.0};
+        let ring_cx=44.0+art_size/2.0;
+        // 圆环用逻辑坐标居中，和标题行对齐；不除以 ys（那是贴图用的纵向拉伸因子）。
+        let ring_cy=art_y+art_size/2.0;
+        if remote_only {
+            // 他机播放：封面位置改成圆环进度，不画长进度条。
+            let frac=if duration>0.0 {(position/duration).clamp(0.0,1.0) as f32}else{0.0};
+            let r=art_size*0.36;
+            c.ring(ring_cx,ring_cy,r,4.0,Color32::from_gray(52));
+            if frac>0.001 {
+                let steps=(120.0*frac).ceil().max(2.0) as usize;
+                let a0=-FRAC_PI_2;
+                let mut prev=c.on_circle(ring_cx,ring_cy,r,a0);
+                for i in 1..=steps {
+                    let a=a0+TAU*frac*i as f32/steps as f32;
+                    let next=c.on_circle(ring_cx,ring_cy,r,a);
+                    c.seg_screen(prev,next,4.0,theme::WHITE);
+                    prev=next;
+                }
+            }
+            c.centered_text(ring_cx,ring_cy+4.0,&format!("{:.0}%",frac*100.0),10.0,W::Semibold,theme::WHITE,H::Center);
+        } else if let Some((image,texture))=&self.music_artwork {
             let [w,h]=image.size;
             let (uw,vh)=if w>h {(h as f32/w as f32,1.0)}else{(1.0,w as f32/h as f32)};
             let uv=Rect::from_center_size(Pos2::new(0.5,0.5),egui::vec2(uw,vh));
@@ -129,16 +150,17 @@ impl App {
             }
             }
         } else {
-            let text_x=if with_lyrics {99.0}else{121.0};
-            let text_width=if with_lyrics {123.0}else{220.0};
-            let title_size=if with_lyrics {12.0}else{14.0};
-            c.text(text_x,if with_lyrics {41.0}else{53.0},&c.fit(&title,title_size,W::Bold,text_width),title_size,W::Bold,theme::WHITE,H::Left);
-            c.text(text_x,if with_lyrics {57.0}else{67.0},&c.fit(&artist,size::BODY,W::Regular,text_width),size::BODY,W::Regular,theme::GRAY,H::Left);
-            if with_lyrics {self.draw_music_lyrics(c);}
+            let text_x=if with_lyrics {92.0}else{121.0};
+            let text_width=if with_lyrics {200.0}else{220.0};
+            let title_size=if with_lyrics {14.0}else{14.0};
+            c.text(text_x,if with_lyrics {36.0}else{53.0},&c.fit(&title,title_size,W::Bold,text_width),title_size,W::Bold,theme::WHITE,H::Left);
+            c.text(text_x,if with_lyrics {53.0}else{67.0},&c.fit(&artist,size::BODY,W::Regular,text_width),size::BODY,W::Regular,theme::GRAY,H::Left);
         }
+        // 歌词移到封面下方整行：进度条/time 都随之下移，避免互相压住。
+        if with_lyrics {self.draw_music_lyrics(c,remote_only);}
 
         let tc=if shown {theme::WHITE}else{Color32::from_rgb(78,78,82)};
-        let (bx,bw,by)=if with_lyrics {(44.0,176.0,82.0)}else{(96.0,221.0,92.6)};
+        let (bx,bw,by)=if with_lyrics {(44.0,290.0,96.0)}else{(96.0,221.0,92.6)};
         let bar=c.hit_drag(bx-4.0,by-7.0,bw+8.0,14.0,"m-seek");
         let seek_position=if has && np.duration>0.0 && (bar.is_pointer_button_down_on() || bar.clicked() || bar.drag_stopped()) {
             bar.interact_pointer_pos().or_else(||ctx.input(|i|i.pointer.interact_pos()))
@@ -146,31 +168,35 @@ impl App {
         }else{None};
         let position=seek_position.unwrap_or(position);
         let frac=if let Some((progress,_))=&buffering { progress.clamp(0.0,1.0) } else if duration>0.0 {(position/duration).clamp(0.0,1.0) as f32}else{0.0};
-        let (time_y,time_size,right)=if with_lyrics {(100.0,10.0,220.0)}else{(97.0,15.0,375.0)};
+        let (time_y,time_size,right)=if remote_only && with_lyrics {(100.0,11.0,334.0)}
+            else if with_lyrics {(110.0,11.0,334.0)}else{(97.0,15.0,375.0)};
         c.text(44.0,time_y,&mmss(position),time_size,W::Regular,tc,H::Left);
         let remaining=if shown && duration<=0.0{"--:--".into()}else{format!("-{}",mmss((duration-position).max(0.0)))};
         c.text(right,time_y,&remaining,time_size,W::Regular,tc,H::Right);
-        let (bh,_)=c.hover_t(&bar);
-        let bh=if shown {bh}else{0.0};
-        let th=lerp(3.5,5.0,bh);
-        c.fill(bx,by-th/2.0,bw,th,th/2.0,if shown {Color32::from_gray(90)}else{theme::TRACK});
-        if self.settings.skin==crate::model::Skin::Fluid {
-            let head=bx+bw*frac;
-            let hot=if bar.is_pointer_button_down_on(){1.0}else if playing{0.62}else{0.45};
-            if shown && frac>0.0 {
-                c.fill(bx,by-th/2.0,bw*frac,th,th/2.0,self.fluid.tint_color(0.78));
-                paint::chase(c,bx,head,by,th,self.fluid.tint_color(0.30),hot);
+        // 他机播放：进度用封面处的圆环表示，不再画底部长进度条（也不能拖动）。
+        if !remote_only {
+            let (bh,_)=c.hover_t(&bar);
+            let bh=if shown {bh}else{0.0};
+            let th=lerp(3.5,5.0,bh);
+            c.fill(bx,by-th/2.0,bw,th,th/2.0,if shown {Color32::from_gray(90)}else{theme::TRACK});
+            if self.settings.skin==crate::model::Skin::Fluid {
+                let head=bx+bw*frac;
+                let hot=if bar.is_pointer_button_down_on(){1.0}else if playing{0.62}else{0.45};
+                if shown && frac>0.0 {
+                    c.fill(bx,by-th/2.0,bw*frac,th,th/2.0,self.fluid.tint_color(0.78));
+                    paint::chase(c,bx,head,by,th,self.fluid.tint_color(0.30),hot);
+                }
+                if c.live {
+                    let pos=c.pos(head,by)-self.fluid_origin;
+                    self.fluid.set_seek((shown && frac>0.0).then_some((pos.x,pos.y)),hot);
+                }
+            }else{
+            if frac>0.0 {c.fill(bx,by-th/2.0,(bw*frac).max(th),th,th/2.0,theme::WHITE);}
+            if bh>0.01 {c.faded(bh).circle(bx+bw*frac,by,4.5,theme::WHITE);}
             }
-            if c.live {
-                let pos=c.pos(head,by)-self.fluid_origin;
-                self.fluid.set_seek((shown && frac>0.0).then_some((pos.x,pos.y)),hot);
+            if bar.clicked() || bar.drag_stopped() {
+                if let Some(position)=seek_position {cmds.push(Cmd::Media(Transport::Seek(position)));}
             }
-        }else{
-        if frac>0.0 {c.fill(bx,by-th/2.0,(bw*frac).max(th),th,th/2.0,theme::WHITE);}
-        if bh>0.01 {c.faded(bh).circle(bx+bw*frac,by,4.5,theme::WHITE);}
-        }
-        if bar.clicked() || bar.drag_stopped() {
-            if let Some(position)=seek_position {cmds.push(Cmd::Media(Transport::Seek(position)));}
         }
 
         let y=118.0;
@@ -249,8 +275,8 @@ impl App {
                 self.webdav_list_open=!self.webdav_list_open;
             }
         }
-        // 岛上歌词是横向的，只在顶部停靠时提供。
-        if has && !self.side() {
+        // 岛上歌词是横向的，只在顶部停靠时提供；页内已整行显示歌词时不再重复。
+        if has && !self.side() && !with_lyrics {
             let (button,button_card)=capsule(c,279.0,108.0,68.0,20.0,"m-island-lyrics",if self.settings.island_lyrics {Color32::from_gray(39)}else{Color32::from_gray(22)},Color32::from_gray(47));
             button_card.text(313.0,122.0,"岛上歌词",10.0,W::Semibold,if self.settings.island_lyrics {theme::WHITE}else{theme::GRAY},H::Center);
             if button.on_hover_text(if self.settings.island_lyrics {"关闭收起时的歌词"}else{"收起时显示当前歌词"}).clicked() {
@@ -400,9 +426,9 @@ impl App {
         }
     }
 
-    fn draw_music_lyrics(&mut self,c:&Card) {
-        let col=c.clipped(243.0,28.0,136.0,74.0);
-        c.seg((233.0,32.0),(233.0,98.0),1.0,Color32::from_gray(35));
+    /// 展开页歌词：封面下方一整行。`rows=1` 时只显示当前句（他机播放用），
+    /// `rows=3` 时显示上一句/当前/下一句（本机播放用）。
+    fn draw_music_lyrics_row(&mut self,c:&Card,x:f32,w:f32,cy:f32,rows:usize) {
         if let Some(lyrics)=&self.ly.lyrics {
             let current=if lyrics.synced {lyrics.index_at(self.lyric_position())}else{Some(0)};
             let target=current.unwrap_or(0);
@@ -412,30 +438,35 @@ impl App {
                 self.ly.scroll_animation_started=true;
             }
             let position=c.ui.ctx().animate_value_with_time(id,target as f32,0.3);
-            let first=(position.floor() as usize).saturating_sub(2);
-            for (index,line) in lyrics.lines.iter().enumerate().skip(first).take(6) {
+            let back=if rows==1 {0}else{1};
+            let first=(position.floor() as usize).saturating_sub(back);
+            for (index,line) in lyrics.lines.iter().enumerate().skip(first).take(rows) {
                 let distance=index as f32-position;
-                if distance.abs()>2.2 {continue;}
+                if distance.abs()>1.2 {continue;}
                 let active=current==Some(index);
                 let ink=if active {theme::WHITE}else{theme::GRAY};
-                let row=col.faded((1.0-distance.abs()*0.35).clamp(0.0,1.0));
-                let mut job=egui::text::LayoutJob::simple(line.text.clone(),row.font(if active {12.0}else{10.0},if active {W::Semibold}else{W::Regular}),ink,132.0*c.s);
-                job.wrap.max_rows=if active {3}else{1};
-                job.wrap.break_anywhere=true;
+                let row=c.faded((1.0-distance.abs()*0.55).clamp(0.0,1.0));
+                let size=if active {12.0}else{10.0};
+                let text=c.fit(&line.text,size,if active {W::Semibold}else{W::Regular},w);
+                let mut job=egui::text::LayoutJob::simple(text,row.font(size,if active {W::Semibold}else{W::Regular}),ink,w*c.s);
+                job.wrap.max_rows=1;job.wrap.break_anywhere=true;
                 let galley=row.painter.layout_job(job);
-                let y=64.0+distance*29.0-galley.size().y/(2.0*c.s);
-                row.painter.galley(row.pos(246.0,y),galley,ink);
+                let y=cy+distance*17.0-galley.size().y/(2.0*c.s);
+                row.painter.galley(row.pos(x,y),galley,ink);
             }
-            if !lyrics.synced {col.text(246.0,39.0,"文本歌词",8.0,W::Regular,theme::GRAY,H::Left);}
+            if !lyrics.synced {c.text(x+w-26.0,cy-16.0,"文本歌词",8.0,W::Regular,theme::GRAY,H::Right);}
         } else {
             let status=if self.ly.loading {"正在查找歌词…"}else if let Some(error)=&self.ly.error {error.label()}else{"暂无歌词"};
-            let galley=col.painter.layout(status.into(),col.font(10.0,W::Regular),theme::GRAY,130.0*c.s);
-            col.painter.galley(col.pos(246.0,61.0-galley.size().y/(2.0*c.s)),galley,theme::GRAY);
+            c.text(x+w/2.0,cy,&c.fit(status,11.0,W::Regular,w),11.0,W::Regular,theme::GRAY,H::Center);
             if self.ly.error.is_some() {
-                col.text(246.0,87.0,"点击重试",9.0,W::Regular,theme::GRAY,H::Left);
-                if c.hit(243.0,28.0,136.0,74.0,"lyrics-retry").on_hover_text("重新查询当前歌曲的歌词").clicked(){self.ly.key.clear();self.ly.manual_retry=true;}
+                if c.hit(x,cy-14.0,w,28.0,"lyrics-retry").on_hover_text("重新查询当前歌曲的歌词").clicked(){self.ly.key.clear();self.ly.manual_retry=true;}
             }
         }
+    }
+
+    fn draw_music_lyrics(&mut self,c:&Card,remote_only:bool) {
+        let (x,w,cy,rows)=if remote_only {(121.0,220.0,86.0,1)}else{(44.0,300.0,78.0,3)};
+        self.draw_music_lyrics_row(c,x,w,cy,rows);
     }
 
     // ================= 专注（番茄钟） =================

@@ -1980,7 +1980,15 @@ impl App {
     pub(crate) fn compact_notices(&self)->bool {self.island_lyrics_active()&&!self.open&&!self.notice.as_ref().is_some_and(|a|a.meeting.is_some()||self.settings.notification_preview&&matches!(a.source,crate::extras::AlertSource::External(_)))}
 
     /// 换句、分段和展开高亮共用时间调整；正数延后，负数提前。
-    pub(crate) fn lyric_position(&self)->f32 {(self.media.position-self.settings.lyric_delay_ms as f64/1000.0)as f32}
+    /// 他机播放时用对方进度（含上报延迟补偿），让歌词跟着对方的曲目走。
+    pub(crate) fn lyric_position(&self)->f32 {
+        let base=if !self.media.playing {
+            self.sync.music_remote.as_ref().filter(|r|!r.title.trim().is_empty())
+                .map(|r|r.position+(chrono::Local::now().timestamp()-r.updated_at).clamp(0,6) as f64)
+                .unwrap_or(self.media.position)
+        } else {self.media.position};
+        (base-self.settings.lyric_delay_ms as f64/1000.0) as f32
+    }
 
     pub(crate) fn island_lyric(&self) -> Option<(usize,&str)> {
         if !self.island_lyrics_active(){return None;}
@@ -2994,14 +3002,12 @@ impl App {
             let width=self.w.pos.max(content_width);
             let left=local_cx-width/2.0;
             let center_y=BAR_H/2.0;
+            // 收起歌词栏：有专辑封面时照常显示；无封面时不再画音符（右侧已有波形表示在播）。
             if let Some((image,texture))=&self.music_artwork {
                 let [width,height]=image.size;
                 let uv_size=if width>height {egui::vec2(height as f32/width as f32,1.0)}else{egui::vec2(1.0,width as f32/height as f32)};
                 let uv=Rect::from_center_size(Pos2::new(0.5,0.5),uv_size);
                 c.painter.add(egui::epaint::RectShape::filled(c.rect(left+12.0,center_y-10.0,20.0,20.0),5.0*c.s,Color32::WHITE).with_texture(texture.id(),uv));
-            } else {
-                c.fill(left+12.0,center_y-10.0,20.0,20.0,5.0,theme::CARD);
-                paint::note(&c,left+22.0,center_y,13.0,theme::WHITE);
             }
             let index=lyric.unwrap_or(0);
             let id=egui::Id::new("island-lyric-line");
@@ -3612,7 +3618,10 @@ impl App {
             self.media=NowPlaying::default();
             self.media_anchor=(String::new(),0.0,0.0,false);
             self.music_artwork=None;
-            self.ly=LyricsState::default();
+            // 他机在播时歌词是对方的，不能被本机「没在播」清掉。
+            let remote_playing=self.sync.music_remote.as_ref()
+                .is_some_and(|r|!r.title.trim().is_empty() && !self.media.playing);
+            if !remote_playing {self.ly=LyricsState::default();}
             return;
         }
         let a = &self.media_anchor;
@@ -3642,28 +3651,36 @@ impl App {
     }
 
     fn poll_lyrics(&mut self) {
-        if !self.media.is_music(){self.ly=LyricsState::default();return;}
+        // 他机在播而本机没播时，用对方曲目查歌词（曲库同名 .lrc / 网络兜底）。
+        let remote = self.sync.music_remote.clone().filter(|r| !r.title.trim().is_empty()
+            && !self.media.playing);
+        let use_remote = remote.is_some();
+        if !self.media.is_music() && !use_remote {self.ly=LyricsState::default();return;}
         if !self.show_lyrics && !self.settings.island_lyrics {self.ly=LyricsState::default();return;}
         let np = &self.media;
-        if np.title.is_empty(){self.ly=LyricsState::default();return;}
-        let key = format!("{}|{}|{:.0}", np.title, np.artist, np.duration);
-        let id_arrived=key==self.ly.key && !self.ly.loading && self.ly.song_id.is_none() && np.song_id.is_some()
+        // 展示用曲目：他机在播时换成对方曲目，source 走网络歌词兜底（曲库同名 .lrc 由 WebDAV 端处理）。
+        let show_np = if let Some(r)=&remote {
+            crate::smtc::NowPlaying { title:r.title.clone(), artist:r.artist.clone(),
+                duration:r.duration, source:r.source.clone(), ..Default::default() }
+        } else { np.clone() };
+        let key = format!("{}|{}|{:.0}", show_np.title, show_np.artist, show_np.duration);
+        let id_arrived=key==self.ly.key && !self.ly.loading && self.ly.song_id.is_none() && show_np.song_id.is_some()
             && !self.ly.lyrics.as_ref().is_some_and(|lyrics|lyrics.synced);
         if key != self.ly.key || id_arrived || self.ly.retry_at.is_some_and(|at|self.t>=at) {
             // 歌曲信息抖动或快速切歌不能叠加网络线程；旧请求完成后只查询当前歌曲。
             if self.ly_worker.as_ref().is_some_and(|worker|!worker.is_finished()){return;}
             let Some(lease)=crate::resources::LYRICS.acquire()else{return;};
-            let native_only=key==self.ly.key && np.source.to_ascii_lowercase().contains("kugou")
+            let native_only=key==self.ly.key && show_np.source.to_ascii_lowercase().contains("kugou")
                 && self.ly.error==Some(lyrics::FetchError::NotFound);
-            let cached=if key==self.ly.key && np.source.to_ascii_lowercase().contains("kugou"){self.ly.lyrics.take()}else{None};
+            let cached=if key==self.ly.key && show_np.source.to_ascii_lowercase().contains("kugou"){self.ly.lyrics.take()}else{None};
             let attempts=if key==self.ly.key {self.ly.attempts.saturating_add(1)}else{0};
             let manual=self.ly.manual_retry;
             self.ly = LyricsState { key, loading: cached.is_none() && !native_only, lyrics:cached.clone(),
-                error:native_only.then_some(lyrics::FetchError::NotFound), song_id:np.song_id, attempts, ..Default::default() };
+                error:native_only.then_some(lyrics::FetchError::NotFound), song_id:show_np.song_id, attempts, ..Default::default() };
             let (tx, rx) = std::sync::mpsc::channel();
             self.ly.rx = Some(rx);
-            let (source, title, artist, dur) = (np.source.clone(), np.title.clone(), np.artist.clone(), np.duration);
-            let song_id=np.song_id;
+            let (source, title, artist, dur) = (show_np.source.clone(), show_np.title.clone(), show_np.artist.clone(), show_np.duration);
+            let song_id=show_np.song_id;
             if source.to_ascii_lowercase().contains("kugou") || lyrics::is_soda(&source) {
                 let (tx,rx)=std::sync::mpsc::sync_channel(1);self.ly.native_rx=Some(rx);
                 let (source,title,artist)=(source.clone(),title.clone(),artist.clone());
