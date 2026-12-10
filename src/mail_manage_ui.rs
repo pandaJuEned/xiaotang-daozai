@@ -7,13 +7,21 @@ fn identity(account:&Account)->String{
     let value=format!("{}:{}",account.provider.key(),account.credential_key());
     ring::digest::digest(&ring::digest::SHA256,value.as_bytes()).as_ref().iter().map(|b|format!("{b:02x}")).collect()
 }
-#[derive(Default)]pub(crate) struct State{
+pub(crate) struct State{
+    /// 邮件页默认只看未读；点「全部 N」可以切回全量，选择只在本次会话内保留。
     pub unread_only:bool,pub trash_open:bool,pub trash:Vec<Item>,
     pub data:HashMap<(String,Folder),Snapshot>,pub identities:HashMap<String,Account>,pub pending:HashSet<String>,
     pub next_refresh:f64,pub message:String,pub errors:Vec<String>,
     pub auto_read:Option<(String,u32)>,pub reader_trash:bool,
     reader_identity:Option<(Account,u32)>,
     local:HashMap<String,LocalFlags>,local_loaded:bool,
+}
+impl Default for State{
+    fn default()->Self{Self{
+        unread_only:true,trash_open:false,trash:Vec::new(),data:HashMap::new(),identities:HashMap::new(),
+        pending:HashSet::new(),next_refresh:0.0,message:String::new(),errors:Vec::new(),
+        auto_read:None,reader_trash:false,reader_identity:None,local:HashMap::new(),local_loaded:false,
+    }}
 }
 impl State{
     pub fn folder(&self)->Folder{if self.trash_open{Folder::Trash}else{Folder::Inbox}}

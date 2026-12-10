@@ -3290,7 +3290,7 @@ fn mail_page_shows_code_and_copies_on_click() {
 #[test]
 fn mail_row_opens_summary_and_back_returns() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut h = H::new();
+    let mut h = H::new(); h.app.mail.manage.unread_only=false;
     h.app.mail.accounts = vec![crate::mail::Account {
         custom: None, email: "a@qq.com".into(),
         provider: crate::mail::Provider::Qq,
@@ -4729,7 +4729,7 @@ fn focus_settings_are_inside_focus_page(){
 #[test]
 fn calendar_notice_opens_the_calendar_instead_of_mail() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    let mut h=H::new();
+    let mut h=H::new(); h.app.mail.manage.unread_only=false;
     assert!(h.app.settings.calendar_auto_sync);
     h.app.settings.calendar_auto_sync=false;
     h.app.settings.save();
@@ -5149,7 +5149,7 @@ fn todo_clock_button_sets_a_reminder_without_completing_the_task() {
 
 #[test]
 fn mail_details_show_the_receiving_account_when_two_accounts_share_a_uid() {
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new(); h.app.mail.manage.unread_only=false;
     h.app.mail.accounts=vec![crate::mail::Account {custom: None, email:"first@qq.com".into(),provider:crate::mail::Provider::Qq,enabled:true},crate::mail::Account {custom: None, email:"work@icloud.com".into(),provider:crate::mail::Provider::ICloud,enabled:true}];
     h.app.mail.recent=["first@qq.com","work@icloud.com"].into_iter().map(|account|crate::mail::Item {received_unix: None, account:account.into(),from:"产品团队".into(),subject:"评审安排".into(),time:"09:41".into(),code:None,html: String::new().into(), summary:"请查看会议安排。".into(),links:vec![],meeting:None,uid:42}).collect();
     h.app.show_page(5);h.hover(h.page(300.0,60.0),1.0);
@@ -5651,7 +5651,7 @@ fn resident_components_can_be_dragged_saved_and_reset(){
 
 #[test]
 fn mailbox_scroll_reaches_older_mail_without_changing_pages() {
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new(); h.app.mail.manage.unread_only=false;
     h.app.mail.accounts=vec![crate::mail::Account {custom: None, email:"test@qq.com".into(),provider:crate::mail::Provider::Qq,enabled:true}];
     h.app.mail.recent=(1..=8).map(|uid|crate::mail::Item {received_unix: None, account:"test@qq.com".into(),from:format!("来源 {uid}"),subject:format!("邮件 {uid}"),time:"11-03 09:41".into(),code:Some(format!("{uid:06}")),html: String::new().into(), summary:String::new().into(),links:vec![],meeting:None,uid}).collect();
     for item in h.app.mail.recent.clone(){h.app.mail.privacy.observe(&item,true,h.app.t,chrono::Utc::now().timestamp());}
@@ -6434,7 +6434,7 @@ fn mailbox_wheel_stays_in_list_with_hidden_cards_and_short_lists() {
 
 #[test]
 fn mailbox_compact_third_row_stays_visible_below_the_toolbar(){
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new(); h.app.mail.manage.unread_only=false;
     h.app.mail.accounts=vec![crate::mail::Account {custom:None,email:"test@qq.com".into(),provider:crate::mail::Provider::Qq,enabled:true}];
     h.app.mail.recent=(1..=6).map(|uid|crate::mail::Item {received_unix:None,account:"test@qq.com".into(),from:format!("来源 {uid}"),subject:format!("邮件 {uid}"),time:"09:41".into(),code:None,html: String::new().into(), summary:String::new().into(),links:vec![],meeting:None,uid}).collect();
     h.app.show_page(5);h.hover(h.page(200.0,90.0),1.0);
@@ -7847,6 +7847,22 @@ fn managed_mail_fixture()->H{
     h.app.show_page(5);h.hover(H::local(220.0,80.0),1.0);h
 }
 #[test]
+#[test]
+fn mail_page_defaults_to_unread_only_and_can_switch_back_to_all(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    // 默认状态就该只看未读，不需要用户点「未读」。
+    let mut h=H::new();
+    assert!(h.app.mail.manage.unread_only,"邮件页默认应只看未读");
+    let mut h=managed_mail_fixture();
+    assert!(h.app.mail.manage.unread_only,"打开邮件页后仍应默认未读");
+    assert!(!h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="测试邮件 2")),"已读邮件默认不显示");
+    assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="测试邮件 1")),"未读邮件应显示");
+    // 点「全部 3」切回全量，已读邮件重新出现。
+    h.click(h.page(66.0,42.0));
+    assert!(!h.app.mail.manage.unread_only);
+    assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()=="测试邮件 2")),"切回全部后已读邮件应可见");
+}
+
 fn managed_mail_unread_filter_open_and_mark_read(){
     use crate::mail_manage::{Action,Folder,Completed};
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=managed_mail_fixture();
