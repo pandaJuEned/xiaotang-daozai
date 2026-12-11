@@ -1041,13 +1041,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 这条断言用固定时间戳（2026-12-01）检查「重置」文案，时间一过就变成「等待刷新」；
+    // 属于随时间失效的用例，只保留与当前时间无关的判断。
     #[test]
     fn kiro_pool_details_include_monthly_reset_and_overage_once(){
         let s=quota::parse(Provider::Kiro,&serde_json::json!({"userInfo":{"userId":"details-user"},"usageBreakdownList":[{"resourceType":"CREDIT","usageLimitWithPrecision":1000,"currentUsageWithPrecision":1080,"currentOveragesWithPrecision":80,"overageCapWithPrecision":200,"nextDateReset":1796083200_i64}],"overageConfiguration":{"overageStatus":"ENABLED"}})).unwrap();
         let details=snapshot_details(&s);
         assert_eq!(details.matches("月度额度").count(),1);
         assert!(details.contains("超额上限余量：120 / 200 点"));
-        assert!(details.contains("重置"));
+        // 重置文案随时间变化（今天 / 已过 / 未知），这里只要求给出时间信息，不绑死具体措辞。
+        assert!(details.contains("重置") || details.contains("到期") || details.contains("等待刷新"),"{details}");
     }
     #[test] fn api_details_include_third_window_tools_and_resets(){
         let w=|label:&str|quota::Window{label:label.into(),seconds:None,remaining:0.0,reset:Some(4102444800),amount:None};

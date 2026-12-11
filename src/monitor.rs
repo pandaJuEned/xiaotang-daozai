@@ -894,6 +894,33 @@ pub fn temperature_from_kelvin_tenths(raw: f64) -> Option<f32> {
     ((-40.0..=125.0).contains(&celsius)).then(|| (celsius * 10.0).round() / 10.0)
 }
 
+/// 平台采集服务的统一入口。
+///
+/// 两个平台各有一套采集实现（Windows 走 PDH/Win32，macOS 走 Mach/IOKit），
+/// 但对外接口完全一致，外壳与界面层只认这一个名字，不再到处写 `#[cfg]`。
+#[cfg(windows)]
+pub use crate::monitor_win::Service;
+#[cfg(target_os = "macos")]
+pub use crate::monitor_mac::Service;
+
+/// 可选的网卡（多网卡用户按它筛选统计口径）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Interface {
+    pub index: u32,
+    pub name: String,
+}
+
+/// 枚举活动、非回环网卡；调用方在启动时取一次即可，热插拔后重启生效。
+#[cfg(windows)]
+pub fn list_interfaces() -> Vec<Interface> { crate::monitor_win::list_interfaces() }
+#[cfg(target_os = "macos")]
+pub fn list_interfaces() -> Vec<Interface> {
+    crate::monitor_mac::list_interfaces()
+        .into_iter()
+        .map(|(index, name)| Interface { index, name })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

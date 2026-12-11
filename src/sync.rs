@@ -6,7 +6,7 @@
 //!   Rust 的 `Drop` 不执行，不能等同步线程来写。
 //! - `inbox` 是已拉到、尚未被业务层应用的记录。**先落盘再推进游标**，
 //!   避免「游标前进了、数据却丢了」。P2 起由 `sync_map` 消费 inbox。
-//! - `sync-state.json` 只存游标、时钟偏差与最近成功时间；令牌进 Windows 凭据管理器。
+//! - `sync-state.json` 只存游标、时钟偏差与最近成功时间；令牌进系统凭据库（Windows 凭据管理器 / macOS 钥匙串）。
 //!
 //! 协议见 `E:/dev/LDH/岛仔双机同步-方案.md` 与 `NOS/web/README.md`「多机同步（P0）」。
 
@@ -107,13 +107,40 @@ fn load_device_at(path: &Path) -> DeviceFile {
             }
         }
     }
-    let fallback = std::env::var("COMPUTERNAME").unwrap_or_default();
     let device = DeviceFile {
         id: random_hex(16),
-        name: sanitize_name(&fallback),
+        name: default_device_name(),
     };
     let _ = save_device_at(path, &device);
     device
+}
+
+/// 首次生成设备身份时的默认名称：优先系统计算机名，取不到就留空（界面回退到 id 前 8 位）。
+fn default_device_name() -> String {
+    if let Ok(name) = std::env::var("COMPUTERNAME") {
+        let name = sanitize_name(&name);
+        if !name.is_empty() {
+            return name;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // GUI 进程通常没有 COMPUTERNAME/HOSTNAME，macOS 的「共享 → 电脑名称」才是用户认得的名字。
+        if let Ok(output) = std::process::Command::new("scutil")
+            .args(["--get", "ComputerName"])
+            .output()
+        {
+            if output.status.success() {
+                let name = sanitize_name(&String::from_utf8_lossy(&output.stdout));
+                if !name.is_empty() {
+                    return name;
+                }
+            }
+        }
+    }
+    std::env::var("HOSTNAME")
+        .map(|name| sanitize_name(&name))
+        .unwrap_or_default()
 }
 
 fn save_device_at(path: &Path, device: &DeviceFile) -> Result<(), String> {
@@ -172,6 +199,22 @@ pub fn normalize_base(raw: &str) -> String {
     value
 }
 
+/// 本机平台标识，随 hello 上报给 NOS；与移动端 `android` / `ios` / `harmony` 同一字段。
+pub fn platform() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "macos"
+    }
+    #[cfg(windows)]
+    {
+        "windows"
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        "linux"
+    }
+}
+
 /// 公网明文地址提示：只用于界面提醒，不阻止（局域网 http 是常态）。
 pub fn insecure_public(base: &str) -> bool {
     let lower = base.trim().to_ascii_lowercase();
@@ -195,49 +238,67 @@ pub fn insecure_public(base: &str) -> bool {
 
 // ---------------------------------------------------------------- 凭据
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod secrets {
+    /// 凭据库的显示名，用在错误提示里。
+    #[cfg(target_os = "macos")]
+    const STORE: &str = "macOS 钥匙串";
+    #[cfg(windows)]
+    const STORE: &str = "Windows 凭据管理器";
+
     /// 测试用独立条目：`delete()` 会真的删凭据，不能和正式条目同名。
     const SERVICE: &str = if cfg!(test) { "Daozai.Sync.test" } else { "Daozai.Sync" };
 
     pub fn save(token: &str) -> Result<(), String> {
         let entry = keyring::Entry::new(SERVICE, "token")
-            .map_err(|error| format!("凭据管理器不可用：{error}"))?;
+            .map_err(|error| format!("{STORE}不可用：{error}"))?;
         entry
             .set_password(token)
             .map_err(|error| format!("保存令牌失败：{error}"))?;
+        crate::secret_cache::remember(SERVICE, "token", token);
         // 课表与多端同步共用一枚 NOS PAT：同步页保存时一并写入课表条目，
         // 这样旧版课表页也能直接读到同一枚令牌。
         crate::nos::secrets::save(token)
     }
 
     pub fn load() -> Result<String, String> {
-        let entry = keyring::Entry::new(SERVICE, "token")
-            .map_err(|error| format!("凭据管理器不可用：{error}"))?;
-        if let Ok(token) = entry.get_password() {
-            if !token.trim().is_empty() {
-                return Ok(token);
+        let own = crate::secret_cache::get(SERVICE, "token", || {
+            let entry = keyring::Entry::new(SERVICE, "token")
+                .map_err(|error| format!("{STORE}不可用：{error}"))?;
+            match entry.get_password() {
+                Ok(token) if !token.trim().is_empty() => Ok(token),
+                // 条目存在但是空的：当作没配过，去回退课表那条。
+                Ok(_) => Err(crate::secret_cache::MISSING.to_string()),
+                Err(keyring::Error::NoEntry) => Err(crate::secret_cache::MISSING.to_string()),
+                Err(other) => Err(format!(
+                    "读取令牌失败：{other}（若系统弹出钥匙串授权，请点「允许」）"
+                )),
             }
+        });
+        match own {
+            Ok(token) => Ok(token),
+            // 合并页只填一次令牌：同步条目没有时回退到课表条目。
+            Err(error) if error == crate::secret_cache::MISSING => crate::nos::secrets::load(),
+            Err(error) => Err(error),
         }
-        // 合并页只填一次令牌：同步条目没有时回退到课表条目。
-        crate::nos::secrets::load()
     }
 
     pub fn delete() {
         if let Ok(entry) = keyring::Entry::new(SERVICE, "token") {
             let _ = entry.delete_credential();
         }
+        crate::secret_cache::forget(SERVICE, "token");
         crate::nos::secrets::delete();
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub mod secrets {
     pub fn save(_token: &str) -> Result<(), String> {
-        Err("仅 Windows 支持凭据管理器".into())
+        Err("当前系统不支持凭据库".into())
     }
     pub fn load() -> Result<String, String> {
-        Err("仅 Windows 支持凭据管理器".into())
+        Err("当前系统不支持凭据库".into())
     }
     pub fn delete() {}
 }
@@ -663,7 +724,7 @@ fn hello(agent: &ureq::Agent, cfg: &Config) -> Result<Hello, String> {
         "device": {
             "id": cfg.device_id,
             "name": cfg.device_name,
-            "platform": "windows",
+            "platform": platform(),
             "app": env!("CARGO_PKG_VERSION"),
         }
     });
@@ -797,6 +858,28 @@ pub struct PresenceBattery {
     /// 台式机没有电池：ac_online 时显示「电源供电」。
     #[serde(default)]
     pub ac_online: bool,
+    /// 以下为详细充放电读数（PowerSnapshot 提供，不可用时为 None）。
+    /// 是否正在放电。
+    #[serde(default)]
+    pub discharging: Option<bool>,
+    /// 充电功率（瓦）。
+    #[serde(default)]
+    pub charge_w: Option<f32>,
+    /// 放电功率（瓦）。
+    #[serde(default)]
+    pub discharge_w: Option<f32>,
+    /// 剩余容量（Wh）。
+    #[serde(default)]
+    pub remaining_wh: Option<f32>,
+    /// 预计续航（秒）。
+    #[serde(default)]
+    pub runtime_secs: Option<u32>,
+    /// 交流输入功率（瓦）。
+    #[serde(default)]
+    pub ac_power_w: Option<f32>,
+    /// 电池温度（摄氏度）。
+    #[serde(default)]
+    pub battery_temp_c: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -1679,5 +1762,129 @@ mod music_tests {
         assert_eq!(music.position, 0.0);
         assert_eq!(music.duration, 0.0);
         assert!(music.url.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod net_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::mpsc;
+
+    const HELLO_BODY: &str = r#"{"server_now":1795000000,"cursor":7,"scopes":["sync:read","sync:write"],
+        "user":{"username":"yao","display_name":"姚"},
+        "devices":[{"id":"d1","name":"Macmini","platform":"macos","online":true}]}"#;
+    const CHANGES_BODY: &str = r#"{"cursor":9,"reset":false,"server_now":1795000000,
+        "records":[{"id":"t1","type":"todo_item","day":"2026-12-06","rev":1,"seq":8,
+        "data":{"text":"从 NOS 拉下来的待办"}}]}"#;
+    const OPS_BODY: &str = r#"{"cursor":9,"server_now":1795000000,
+        "results":[{"op_id":"o1","status":"applied","rev":1,"seq":9}]}"#;
+    const DEVICES_BODY: &str = r#"{"devices":[{"id":"d1","name":"Macmini","platform":"macos","online":true}]}"#;
+
+    fn read_request(stream: &mut TcpStream) -> (String, String) {
+        let mut reader = BufReader::new(stream.try_clone().expect("复制连接"));
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("读请求行");
+        let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+        let mut length = 0usize;
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header).expect("读请求头");
+            if header.trim().is_empty() {
+                break;
+            }
+            if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap_or(0);
+            }
+        }
+        let mut body = vec![0u8; length];
+        if length > 0 {
+            reader.read_exact(&mut body).expect("读请求体");
+        }
+        (path, String::from_utf8_lossy(&body).to_string())
+    }
+
+    /// 起一个只回固定 JSON 的本地 NOS，返回地址与「收到的请求」通道。
+    fn serve(routes: &'static [(&'static str, &'static str)]) -> (String, mpsc::Receiver<(String, String)>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("绑定本地端口");
+        let base = format!("http://{}", listener.local_addr().expect("本地地址"));
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..routes.len() {
+                let (mut stream, _) = listener.accept().expect("接受连接");
+                let (path, body) = read_request(&mut stream);
+                let response = routes
+                    .iter()
+                    .find(|(prefix, _)| path.starts_with(prefix))
+                    .map(|(_, body)| *body)
+                    .unwrap_or("{}");
+                tx.send((path, body)).expect("上报请求");
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    response.len()
+                );
+                stream.write_all(head.as_bytes()).expect("写响应头");
+                stream.write_all(response.as_bytes()).expect("写响应体");
+            }
+        });
+        (base, rx)
+    }
+
+    #[test]
+    fn protocol_round_trip_reports_macos_and_parses_payloads() {
+        let (base, rx) = serve(&[
+            ("/api/daozai/hello", HELLO_BODY),
+            ("/api/daozai/changes", CHANGES_BODY),
+            ("/api/daozai/ops", OPS_BODY),
+            ("/api/daozai/devices", DEVICES_BODY),
+        ]);
+        let cfg = Config {
+            base_url: base.clone(),
+            token: "pat-test".into(),
+            device_id: "d1".into(),
+            device_name: "Macmini".into(),
+        };
+        let agent = crate::nos::http_agent();
+
+        let hello = hello(&agent, &cfg).expect("hello 应成功");
+        assert_eq!(hello.cursor, 7);
+        assert_eq!(hello.user.display_name, "姚");
+        assert_eq!(hello.devices[0].platform, "macos");
+        let (path, body) = rx.recv().expect("hello 请求");
+        assert_eq!(path, "/api/daozai/hello");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).expect("hello 请求是 JSON")["device"]["platform"],
+            platform(),
+            "hello 必须上报本机平台"
+        );
+
+        let changes = changes(&agent, &cfg, 7).expect("changes 应成功");
+        assert_eq!(changes.cursor, 9);
+        assert_eq!(changes.records[0].kind, "todo_item");
+        let (path, _) = rx.recv().expect("changes 请求");
+        assert_eq!(path, "/api/daozai/changes?since=7&limit=200");
+
+        let op = Op::new("todo_item", "t-new", 0, "", serde_json::json!({"text":"本机新增"}));
+        let ops = submit(&agent, &cfg, std::slice::from_ref(&op)).expect("ops 应成功");
+        assert_eq!(ops.results[0].status, "applied");
+        assert_eq!(ops.results[0].rev, Some(1));
+        let (path, body) = rx.recv().expect("ops 请求");
+        assert_eq!(path, "/api/daozai/ops");
+        let payload: serde_json::Value = serde_json::from_str(&body).expect("ops 请求是 JSON");
+        assert_eq!(payload["device"], "d1");
+        assert_eq!(payload["ops"][0]["op_id"], op.op_id);
+
+        let message = test_connection(&base, "pat-test").expect("测试连接应成功");
+        assert!(message.contains("1 台设备"), "{message}");
+        let (path, _) = rx.recv().expect("devices 请求");
+        assert_eq!(path, "/api/daozai/devices");
+    }
+
+    #[test]
+    fn platform_is_never_empty() {
+        assert!(!platform().is_empty());
+        #[cfg(target_os = "macos")]
+        assert_eq!(platform(), "macos");
     }
 }

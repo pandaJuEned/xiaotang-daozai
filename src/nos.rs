@@ -434,10 +434,16 @@ fn generate_token() -> Result<String, String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// 凭据只进 Windows 凭据管理器；配置文件里只有服务器地址，不落盘令牌。
-#[cfg(windows)]
+/// 凭据只进系统凭据库（Windows 凭据管理器 / macOS 钥匙串）；配置文件里只有服务器地址，不落盘令牌。
+#[cfg(any(windows, target_os = "macos"))]
 pub mod secrets {
-    /// 凭据管理器里的服务名。
+    /// 凭据库的显示名，用在错误提示里。
+    #[cfg(target_os = "macos")]
+    const STORE: &str = "macOS 钥匙串";
+    #[cfg(windows)]
+    const STORE: &str = "Windows 凭据管理器";
+
+    /// 凭据库里的服务名。
     ///
     /// 测试用独立条目：`delete()` 会真的删凭据，若和正式条目同名，跑一次测试就把用户
     /// 正在用的 NOS 令牌清掉了（表现为日程拉取突然 401、本地服务令牌对不上）。
@@ -445,14 +451,25 @@ pub mod secrets {
 
     pub fn save(token: &str) -> Result<(), String> {
         let entry = keyring::Entry::new(SERVICE, "token")
-            .map_err(|e| format!("凭据管理器不可用：{e}"))?;
-        entry.set_password(token).map_err(|e| format!("保存令牌失败：{e}"))
+            .map_err(|e| format!("{STORE}不可用：{e}"))?;
+        entry.set_password(token).map_err(|e| format!("保存令牌失败：{e}"))?;
+        crate::secret_cache::remember(SERVICE, "token", token);
+        Ok(())
     }
 
     pub fn load() -> Result<String, String> {
-        let entry = keyring::Entry::new(SERVICE, "token")
-            .map_err(|e| format!("凭据管理器不可用：{e}"))?;
-        entry.get_password().map_err(|_| "没有保存令牌".to_string())
+        // 走进程内缓存：设置页每帧都会问「是否已保存」，直接读钥匙串会不停弹授权框。
+        crate::secret_cache::get(SERVICE, "token", || {
+            let entry = keyring::Entry::new(SERVICE, "token")
+                .map_err(|e| format!("{STORE}不可用：{e}"))?;
+            match entry.get_password() {
+                Ok(token) => Ok(token),
+                Err(keyring::Error::NoEntry) => Err(crate::secret_cache::MISSING.to_string()),
+                // macOS 首次读取会弹「允许访问钥匙串」；拒绝或钥匙串被锁时给出可操作的提示。
+                Err(other) => Err(format!("读取令牌失败：{other}（若系统弹出钥匙串授权，请点「允许」）")),
+            }
+        })
+        .map_err(|error| if error == crate::secret_cache::MISSING { "没有保存令牌".to_string() } else { error })
     }
 
     /// 本地服务模式下令牌只是岛仔与本机服务之间的共享密钥，没有理由让用户手工生成。
@@ -466,20 +483,34 @@ pub mod secrets {
         Ok(token)
     }
 
+    /// 仅供界面判断「是否已保存令牌」，**不读钥匙串**。
+    ///
+    /// 设置页每帧都会问一次；这里只反映本进程已经确认过的状态：
+    /// `Some(true)` 已保存、`Some(false)` 确认没有、`None` 还没查过（界面显示为未保存，
+    /// 等真正的读取发生后自然更新）。返回 `None` 时不会触发授权弹窗。
+    pub fn cached_state() -> Option<bool> {
+        match crate::secret_cache::peek(SERVICE, "token") {
+            Some(Ok(value)) => Some(!value.trim().is_empty()),
+            Some(Err(_)) => Some(false),
+            None => None,
+        }
+    }
+
     pub fn delete() {
         if let Ok(entry) = keyring::Entry::new(SERVICE, "token") {
             let _ = entry.delete_credential();
         }
+        crate::secret_cache::forget(SERVICE, "token");
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub mod secrets {
     pub fn save(_token: &str) -> Result<(), String> {
-        Err("仅 Windows 支持凭据管理器".into())
+        Err("当前系统不支持凭据库".into())
     }
     pub fn load() -> Result<String, String> {
-        Err("仅 Windows 支持凭据管理器".into())
+        Err("当前系统不支持凭据库".into())
     }
     pub fn ensure_token() -> Result<String, String> {
         let token = super::generate_token()?;
@@ -833,5 +864,82 @@ mod tests {
         assert!(state.should_refresh(1000 + 120), "退避结束应重试");
         state.loading = true;
         assert!(!state.should_refresh(1000 + 120), "在途请求不重复发起");
+    }
+}
+
+#[cfg(test)]
+mod net_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    const AGENDA: &str = r#"{"at":1795000000,
+        "semesters":[{"id":"s1","name":"2026 秋","week_start_day":"monday"}],
+        "events":[{"uid":"c1","kind":"course","title":"信号与系统","date":"2026-12-06",
+        "start_time":"08:00","end_time":"09:40","teacher":"李老师"}]}"#;
+
+    fn one_shot(body: &'static str, seen: std::sync::mpsc::Sender<(String, String)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("绑定本地端口");
+        let base = format!("http://{}", listener.local_addr().expect("本地地址"));
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("接受连接");
+            let mut reader = BufReader::new(stream.try_clone().expect("复制连接"));
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("读请求行");
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+            let mut auth = String::new();
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).expect("读请求头");
+                if header.trim().is_empty() {
+                    break;
+                }
+                if let Some(value) = header.to_ascii_lowercase().strip_prefix("authorization:") {
+                    auth = value.trim().to_string();
+                }
+            }
+            seen.send((path, auth)).expect("上报请求");
+            let head: &[u8] = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            ).leak().as_bytes();
+            stream.write_all(head).expect("写响应头");
+            stream.write_all(body.as_bytes()).expect("写响应体");
+        });
+        base
+    }
+
+    #[test]
+    fn agenda_fetch_sends_bearer_and_parses_events() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let base = one_shot(AGENDA, tx);
+        let agent = http_agent();
+        let agenda = fetch(&agent, &base, "pat-test", "2026-12-01", "2026-12-07").expect("拉取课表");
+        assert_eq!(agenda.current_semester().map(|s| s.name.as_str()), Some("2026 秋"));
+        assert_eq!(agenda.events.len(), 1);
+        assert_eq!(agenda.events[0].title, "信号与系统");
+        let (path, auth) = rx.recv().expect("课表请求");
+        assert!(path.starts_with("/api/daozai/agenda?"), "{path}");
+        assert_eq!(auth, "bearer pat-test");
+    }
+}
+
+#[cfg(test)]
+mod keychain_tests {
+    use super::*;
+
+    /// 手动验证系统凭据库读写（会真的写入/删除测试条目，故默认忽略）。
+    ///
+    /// 正常运行：`cargo test --lib keychain -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn secrets_round_trip_through_the_system_store() {
+        let token = "unit-test-token-0123456789abcdef";
+        secrets::save(token).expect("保存令牌");
+        assert_eq!(secrets::load().expect("读取令牌"), token, "读回同一枚令牌");
+        let ensured = secrets::ensure_token().expect("已有的令牌应被复用");
+        assert_eq!(ensured, token, "ensure_token 不应覆盖已有令牌");
+        secrets::delete();
+        assert!(secrets::load().is_err(), "删除后应读不到");
     }
 }

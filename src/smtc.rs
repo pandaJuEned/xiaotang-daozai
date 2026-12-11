@@ -391,7 +391,32 @@ fn read_session(session:&windows::Media::Control::GlobalSystemMediaTransportCont
     Some(NowPlaying { title, artist, album, source, song_id:None, playing, position, sampled_at, event_time_ms, duration, artwork:None, playback_type, volume:None })
 }
 
-#[cfg(not(windows))]
+/// macOS 的媒体会话来自私有框架 MediaRemote（见 `native_mac::media_remote`）。
+/// 播放器一般不给专辑封面，这里只读歌名、歌手与进度。
+#[cfg(target_os = "macos")]
+fn query(_artwork:&mut ArtworkCache) -> Option<NowPlaying> {
+    crate::native_mac::media_remote::poll();
+    let snapshot=crate::native_mac::media_remote::current()?;
+    if snapshot.title.is_empty(){return None;}
+    let (position,duration)=crate::native_mac::media_remote::progress().unwrap_or((snapshot.position,snapshot.duration));
+    Some(NowPlaying{
+        title:snapshot.title,
+        artist:snapshot.artist,
+        album:snapshot.album,
+        source:"macOS 媒体".into(),
+        song_id:None,
+        playing:snapshot.playing,
+        position,
+        sampled_at:snapshot.sampled_at,
+        event_time_ms:None,
+        duration,
+        artwork:None,
+        playback_type:MediaKind::Music,
+        volume:None,
+    })
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn query(_artwork:&mut ArtworkCache) -> Option<NowPlaying> {
     None
 }
@@ -474,7 +499,21 @@ pub fn control(cmd: Transport,source:&str) {
     });
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn control(cmd: Transport,_source:&str) {
+    use crate::native_mac::media_remote::{self, MediaCommand};
+    let command=match cmd {
+        Transport::Toggle=>MediaCommand::Toggle,
+        Transport::Pause=>MediaCommand::Pause,
+        Transport::Next=>MediaCommand::Next,
+        Transport::Prev=>MediaCommand::Prev,
+        // 进度跳转与音量需要各播放器自己的接口，系统层面没有统一入口。
+        Transport::Seek(_)|Transport::SetVolume(_)|Transport::SetMute(_)=>return,
+    };
+    media_remote::send(command);
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn control(_cmd: Transport,_source:&str) {}
 
 /// 跳转在工作线程执行；专用回退必须回读实际位置，避免播放器接口假成功。
@@ -574,7 +613,13 @@ fn seek_apple(session:&windows::Media::Control::GlobalSystemMediaTransportContro
     success
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn seek(_seconds:f64,_source:&str)->bool {
+    // MediaRemote 没有公开的定位命令；交给播放器自己处理。
+    false
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn seek(_seconds:f64,_source:&str)->bool {false}
 
 fn seek_arrived(current:f64,target:f64,elapsed:f64)->bool {

@@ -822,6 +822,8 @@ pub struct App {
     fluid_title:String,
     screen:Option<Rect>,
     pub(crate) settings_focus_requested:bool,
+    /// macOS：设置窗口刚打开的一小段时间内持续尝试让它成为键盘窗口。
+    pub(crate) settings_activate_until:Option<std::time::Instant>,
     pub(crate) settings_tab:usize,
     /// 合并页「课表与多端」内部的分段：0 课表，1 多端同步。
     pub(crate) nos_sync_section:u8,
@@ -1011,7 +1013,7 @@ impl App {
             media_anchor: (String::new(), 0.0, 0.0, false),
             media: NowPlaying::default(),
             music_artwork: None,
-            forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_tab:0, nos_sync_section:0, gitea_token_draft: None, remote_group: 0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None, todo_reminder:None,
+            forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_activate_until:None, settings_tab:0, nos_sync_section:0, gitea_token_draft: None, remote_group: 0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None, todo_reminder:None,
             monitor_cfg: crate::monitor::MonitorConfig::load(), monitor_open: false, remote_monitor_open: false,
             monitor_interfaces: Vec::new(), monitor_history: None,
             monitor_trend: Default::default(), monitor_last: None,
@@ -1298,7 +1300,7 @@ impl App {
         self.nos_url_draft = None;
     }
 
-    /// 课表配置：地址来自设置，令牌来自 Windows 凭据管理器。
+    /// 课表配置：地址来自设置，令牌来自系统凭据库。
     /// 令牌取不到时返回空串（模块视为未配置，不留空转的线程）。
     pub fn nos_config(&self) -> crate::nos::Config {
         crate::nos::Config {
@@ -1340,6 +1342,13 @@ impl App {
                 percent: power.battery_percent.map(|percent| percent.round().clamp(0.0, 100.0) as u8),
                 charging: power.charging == Some(true),
                 ac_online: power.ac_online == Some(true),
+                discharging: power.discharging,
+                charge_w: power.charge_w,
+                discharge_w: power.discharge_w,
+                remaining_wh: power.remaining_wh,
+                runtime_secs: power.runtime_secs,
+                ac_power_w: power.ac_power_w,
+                battery_temp_c: power.battery_temp_c,
             })
         });
         crate::sync::PresenceOut {
@@ -1749,6 +1758,8 @@ impl App {
     pub fn open_settings(&mut self){
         self.settings_open=true;
         self.settings_focus_requested=true;
+        // macOS：窗口首次显示时还不可见，Focus 命令会被 winit 忽略；给后续几帧留出重试窗口。
+        self.settings_activate_until=Some(std::time::Instant::now()+std::time::Duration::from_secs(3));
     }
     pub fn open_settings_category(&mut self,category:usize){
         self.settings_category=category.min(3);
@@ -1996,7 +2007,16 @@ impl App {
         if let Some(at_top)=env.browser_at_top {self.browser_at_top=at_top;}
         self.screen=env.screen;
         if self.settings.skin.is_glass() {
-            let target=if self.settings.skin==model::Skin::GlassLight {glass::light_tint(env.backdrop,env.glass_blur)}else{glass::glass_tint(env.backdrop,env.glass_blur)};
+            // 没有系统背景模糊时（macOS），玻璃只能靠着色保证可读性，取与「无模糊」同一档更实的底色。
+            // macOS 没有系统级窗口模糊：毛玻璃只能靠自身底色保证可读，取更实的一档。
+            #[cfg(target_os = "macos")]
+            let target = if self.settings.skin==model::Skin::GlassLight {
+                glass::light_tint(env.backdrop, false)
+            } else {
+                glass::glass_tint_opaque(env.backdrop)
+            };
+            #[cfg(not(target_os = "macos"))]
+            let target = if self.settings.skin==model::Skin::GlassLight {glass::light_tint(env.backdrop,env.glass_blur)}else{glass::glass_tint(env.backdrop,env.glass_blur)};
             self.glass_tint=if self.glass_tint<=0.0 {target}else{anim::approach(self.glass_tint,target,3.0,dt)};
         }
         let browser_minimal=self.settings.browser_minimal && self.browser_at_top;

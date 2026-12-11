@@ -1241,9 +1241,23 @@ impl App {
         let id=egui::ViewportId::from_hash_of("daozai-settings");
         let focus_requested=std::mem::take(&mut self.settings_focus_requested);
         let opening=self.window_layout().open();
-        ctx.show_viewport_immediate(id,egui::ViewportBuilder::default().with_title("岛仔设置").with_icon(theme::app_icon()).with_inner_size([690.0,560.0]).with_min_inner_size([600.0,450.0]).with_visible(false).with_active(false).with_window_level(egui::WindowLevel::Normal),|ctx,_|{
+        ctx.show_viewport_immediate(id,egui::ViewportBuilder::default().with_title("岛仔设置").with_icon(theme::app_icon()).with_inner_size([690.0,560.0]).with_min_inner_size([600.0,450.0]).with_visible(false).with_active(!cfg!(target_os = "macos")).with_window_level(egui::WindowLevel::Normal),|ctx,_|{
             let restored=opening && self.window_layout().restore(ctx);
             if !restored{self.window_layout().observe(ctx);}
+            #[cfg(target_os = "macos")]
+            {
+                // 设置窗口刚显示时 makeKeyAndOrderFront 可能还找不到它；在打开后的短窗口内重试，
+                // 之后只在用户点击设置窗口时补激活，避免抢走其它应用的焦点。
+                let focused=ctx.input(|i| i.viewport().focused.unwrap_or(false));
+                let pressed=ctx.input(|i| i.pointer.any_pressed());
+                let pending=self.settings_activate_until.is_some_and(|until| std::time::Instant::now()<until);
+                if !focused && (pending || pressed) {
+                    crate::native_mac::activate_window_titled("岛仔设置");
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                } else if focused {
+                    self.settings_activate_until=None;
+                }
+            }
             let dark=self.settings.settings_theme.dark(crate::settings_theme::system_dark(ctx));
             let original_style=ctx.style();
             let mut style=(*original_style).clone();
@@ -1258,6 +1272,9 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                // macOS：首次 Focus 可能落在窗口可见之前而被 winit 忽略，补一次原生激活。
+                #[cfg(target_os = "macos")]
+                crate::native_mac::activate_window_titled("岛仔设置");
             }
             if ctx.input(|i|i.viewport().close_requested()){self.settings_open=false;self.todo_reminder=None;self.quota.limit_editor=None;self.quota_close_connection();}
             let before=format!("{:?}",self.settings);
@@ -1388,22 +1405,25 @@ impl App {
                             ui.separator();
                             setting_row(ui,"温度","收起时显示 ACPI 热区或显卡温度；都读不到时自动隐藏",&mut self.settings.show_temperature);
                             ui.separator();
-                            let elevated_before=self.settings.elevated_sensors;
-                            setting_row(ui,"深度传感器","用一次管理员授权补读 ACPI 热区（笔记本机型才常见）；关闭时岛仔完全不申请提权",&mut self.settings.elevated_sensors);
-                            if self.settings.elevated_sensors!=elevated_before {
-                                // 打开即拉起提权助手；用户点了「否」就把开关拨回去，保持「开关 = 实际能力」。
-                                if self.settings.elevated_sensors && crate::monitor_elevated::launch().is_err() {
-                                    self.settings.elevated_sensors=false;
-                                }
-                            }
-                            if self.settings.elevated_sensors {
-                                let live=crate::monitor_elevated::helper_alive();
-                                ui.horizontal(|ui|{
-                                    ui.label(egui::RichText::new(if live {"助手运行中，热区读数已并入温度"} else {"助手未运行，读数不可用"}).size(11.5).color(settings_color(ctx,Color32::from_gray(175),Color32::from_gray(90))));
-                                    if !live && ui.small_button("重新授权").clicked() {
-                                        let _=crate::monitor_elevated::launch();
+                            #[cfg(windows)]
+                            {
+                                let elevated_before=self.settings.elevated_sensors;
+                                setting_row(ui,"深度传感器","用一次管理员授权补读 ACPI 热区（笔记本机型才常见）；关闭时岛仔完全不申请提权",&mut self.settings.elevated_sensors);
+                                if self.settings.elevated_sensors!=elevated_before {
+                                    // 打开即拉起提权助手；用户点了「否」就把开关拨回去，保持「开关 = 实际能力」。
+                                    if self.settings.elevated_sensors && crate::monitor_elevated::launch().is_err() {
+                                        self.settings.elevated_sensors=false;
                                     }
-                                });
+                                }
+                                if self.settings.elevated_sensors {
+                                    let live=crate::monitor_elevated::helper_alive();
+                                    ui.horizontal(|ui|{
+                                        ui.label(egui::RichText::new(if live {"助手运行中，热区读数已并入温度"} else {"助手未运行，读数不可用"}).size(11.5).color(settings_color(ctx,Color32::from_gray(175),Color32::from_gray(90))));
+                                        if !live && ui.small_button("重新授权").clicked() {
+                                            let _=crate::monitor_elevated::launch();
+                                        }
+                                    });
+                                }
                             }
                         });
                         settings_label(ui,"功能页面");
@@ -1460,10 +1480,13 @@ impl App {
                         settings_label(ui,"启动");
                         settings_card(ui,|ui|{
                             let mut a=autostart;
-                            setting_row(ui,"开机启动","登录 Windows 时自动打开岛仔",&mut a);
+                            setting_row(ui,"开机启动",if cfg!(target_os = "macos") {"登录 macOS 时自动打开岛仔"} else {"登录 Windows 时自动打开岛仔"},&mut a);
                             if a!=autostart{self.pending.push(Cmd::ToggleAutostart);}
                         });
+                        // Direct3D 12 兼容渲染只在 Windows 有意义；macOS 走 Metal/OpenGL，不显示这一项。
+                        #[cfg(not(target_os = "macos"))]
                         settings_label(ui,"图形渲染");
+                        #[cfg(not(target_os = "macos"))]
                         settings_card(ui,|ui|{
                             let before=self.settings.render_compat;
                             setting_row(ui,"兼容渲染（Direct3D 12）","岛周围出现黑框、画面闪烁或错乱，或打开设置后崩溃退出时开启；切换后重启岛仔生效",&mut self.settings.render_compat);
@@ -1490,6 +1513,9 @@ impl App {
                             if self.settings.skin.is_glass() {
                                 ui.separator();
                                 let mut blur=self.settings.glass_blur;
+                                #[cfg(target_os = "macos")]
+                                setting_row(ui,"背景模糊","macOS 没有等价的系统级窗口模糊：毛玻璃按岛体周围的真实桌面颜色着色，保持深色磨砂观感",&mut blur);
+                                #[cfg(not(target_os = "macos"))]
                                 setting_row(ui,"背景模糊","使用 Windows 合成引擎的实时模糊，严格贴合岛体形状（需开启系统“透明效果”）；关闭后改为烟熏半透明",&mut blur);
                                 self.settings.glass_blur=blur;
                             }
@@ -1549,7 +1575,10 @@ impl App {
                                 let reserved=crate::display_layout::selected(&self.displays,&self.settings.display_id).map_or(0,|d|{
                                     let b=crate::display_layout::placement_bounds(d,true);(b.top-d.bounds.top).max(0)
                                 });
-                                settings_hint(ui,&if reserved>0 {format!("已检测到顶栏，岛体下移 {reserved} 像素。")}else{"未检测到顶栏；未向系统登记占用区域的顶栏无法识别，可改用胶囊形状。".to_string()});
+                                let hint=if reserved>0 {format!("已检测到顶栏，岛体下移 {reserved} 像素。")}else{"未检测到顶栏；未向系统登记占用区域的顶栏无法识别，可改用胶囊形状。".to_string()};
+                                #[cfg(target_os = "macos")]
+                                let hint=format!("{hint} 关闭本项后岛体可继续上移，覆盖菜单栏。");
+                                settings_hint(ui,&hint);
                             }
                             ui.separator();
                             settings_control_row_right(ui,"时间制式",|ui|{settings_segmented(ui,&mut self.settings.clock_12h,&[(false,"24 小时"),(true,"12 小时")],72.0);});
@@ -1858,7 +1887,7 @@ impl App {
                                     }
                                 }
                             });
-                            ui.label(egui::RichText::new("授权码存储在 Windows 凭据管理器中。").size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
+                            ui.label(egui::RichText::new(if cfg!(target_os = "macos") {"授权码存储在 macOS 钥匙串中。"} else {"授权码存储在 Windows 凭据管理器中。"}).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
                             });
                             }
                             ui.label(egui::RichText::new("图片中的验证码请在邮箱查看。").size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
@@ -1996,7 +2025,7 @@ impl App {
                                 }
                             }
                             ui.add_space(5.0);
-                            ui.label(egui::RichText::new("连接成功后保存，密码存储在 Windows 凭据管理器中。").size(11.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
+                            ui.label(egui::RichText::new(if cfg!(target_os = "macos") {"连接成功后保存，密码存储在 macOS 钥匙串中。"} else {"连接成功后保存，密码存储在 Windows 凭据管理器中。"}).size(11.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
                             if !self.calendar.note.is_empty(){
                                 ui.add_space(5.0);
                                 let color=if self.calendar.note_error{settings_color(ctx,Color32::from_rgb(255,125,125),Color32::from_rgb(184,34,34))}else{settings_color(ctx,Color32::from_gray(210),Color32::from_gray(55))};

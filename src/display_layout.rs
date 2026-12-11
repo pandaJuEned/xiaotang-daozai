@@ -46,7 +46,10 @@ pub fn connected()->Vec<Display>{
     displays.sort_by(|a,b|a.label.cmp(&b.label));displays
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn connected()->Vec<Display>{crate::native_mac::connected()}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn connected()->Vec<Display>{Vec::new()}
 
 pub fn island_origin(m:Bounds, island_width:f32, scale:f32)->Option<(i32,i32)> {

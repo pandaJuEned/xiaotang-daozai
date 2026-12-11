@@ -98,6 +98,10 @@ fn font_dirs() -> Vec<PathBuf> {
     v.push(PathBuf::from("assets/fonts"));
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
     v.push(PathBuf::from(windir).join("Fonts"));
+    #[cfg(target_os = "macos")]
+    for d in ["/System/Library/Fonts", "/System/Library/Fonts/Supplemental", "/Library/Fonts"] {
+        v.push(PathBuf::from(d));
+    }
     for d in [
         "/usr/share/fonts/google-noto-cjk",
         "/usr/share/fonts/opentype/noto",
@@ -107,6 +111,168 @@ fn font_dirs() -> Vec<PathBuf> {
         v.push(PathBuf::from(d));
     }
     v
+}
+
+/// PingFang SC 在系统里没有独立的 .ttc，只以「AssetsV2 移动资源」或字体服务私有目录的形式存在，
+/// 名字带版本哈希，不能按固定路径写死；这几处都要扫一遍才能拿到可用文件。
+#[cfg(target_os = "macos")]
+fn scan_font_files(names: &[&str]) -> Vec<PathBuf> {
+    const DIRS: [&str; 4] = [
+        "/System/Library/Fonts",
+        "/System/Library/Fonts/Supplemental",
+        "/System/Library/PrivateFrameworks/FontServices.framework/Versions/A/Resources/Reserved",
+        "/Library/Fonts",
+    ];
+    let mut out: Vec<PathBuf> = DIRS
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| names.iter().any(|want| name.starts_with(want) && name.ends_with(".ttc")))
+        })
+        .collect();
+    // 移动资源目录多一层哈希子目录，单独扫一层。
+    for dir in ["/System/Library/AssetsV2/com_apple_MobileAsset_Font8"] {
+        for sub in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            for nested in [sub.path(), sub.path().join("AssetData")] {
+                for entry in std::fs::read_dir(nested).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if path.file_name().and_then(|name| name.to_str())
+                        .is_some_and(|name| names.iter().any(|want| name.starts_with(want) && name.ends_with(".ttc")))
+                    {
+                        out.push(path);
+                    }
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 读 .ttc 里第 `face` 个面的名字表，返回 PostScript 名（nameID 6）。
+/// 同一文件常有 SC/TC/HK/MO 与 Watch 变体，按序号取会拿到别的语言或别的字号，必须按名字定位。
+/// 坏记录一律跳过：不同面的记录顺序不一致，遇到一条越界就整体放弃会漏掉后面的正确名字。
+#[cfg(target_os = "macos")]
+fn face_postscript_name(bytes: &[u8], face: usize) -> Option<String> {
+    let u16_at = |at: usize| bytes.get(at..at + 2).and_then(|b| b.try_into().ok()).map(u16::from_be_bytes);
+    let u32_at = |at: usize| bytes.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_be_bytes);
+    let base = if bytes.get(..4)? == b"ttcf" {
+        let count = u32_at(8)? as usize;
+        if face >= count {
+            return None;
+        }
+        u32_at(12 + face * 4)? as usize
+    } else if face == 0 {
+        0
+    } else {
+        return None;
+    };
+    let tables = u16_at(base + 4)? as usize;
+    let mut name_table = None;
+    for index in 0..tables {
+        let record = base + 12 + index * 16;
+        if bytes.get(record..record + 4)? == b"name" {
+            name_table = Some(u32_at(record + 8)? as usize);
+            break;
+        }
+    }
+    let name = name_table?;
+    let count = u16_at(name + 2)? as usize;
+    let strings = name + u16_at(name + 4)? as usize;
+    for record in 0..count {
+        let at = name + 6 + record * 12;
+        let field = |offset: usize| u16_at(at + offset);
+        let (Some(platform), Some(name_id), Some(length), Some(offset)) =
+            (field(0), field(6), field(8), field(10))
+        else {
+            continue;
+        };
+        if name_id != 6 || platform != 3 {
+            continue;
+        }
+        let (start, length) = (strings + offset as usize, length as usize);
+        let Some(raw) = bytes.get(start..start + length) else { continue };
+        let text: String = raw
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .map(|unit| char::from_u32(unit as u32).unwrap_or('\u{fffd}'))
+            .collect();
+        return Some(text);
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn face_count(bytes: &[u8]) -> usize {
+    if bytes.get(..4) == Some(b"ttcf") {
+        bytes.get(8..12).and_then(|b| b.try_into().ok()).map(u32::from_be_bytes).unwrap_or(1) as usize
+    } else {
+        1
+    }
+}
+
+/// 在 .ttc 里按 PostScript 名找面序号。
+#[cfg(target_os = "macos")]
+fn face_index_for_postscript(path: &Path, want: &str) -> Option<u32> {
+    let bytes = std::fs::read(path).ok()?;
+    (0..face_count(&bytes))
+        .find(|face| face_postscript_name(&bytes, *face).is_some_and(|name| name == want))
+        .map(|face| face as u32)
+}
+
+/// 按 PostScript 名找字体面；找不到时退回第一个候选文件的第 0 面，至少保证有字形可画。
+#[cfg(target_os = "macos")]
+fn find_face(files: &[PathBuf], want: &str) -> Option<Face> {
+    for path in files {
+        if let Some(index) = face_index_for_postscript(path, want) {
+            return Some(Face { path: path.clone(), index });
+        }
+    }
+    files.first().map(|path| Face { path: path.clone(), index: 0 })
+}
+
+/// 各平台的中文 / 韩文字体候选。Windows 用雅黑、Mac 用苹方，度量都贴近系统原生 UI 字体。
+fn cjk_faces() -> ([Option<Face>; 3], [Option<Face>; 2]) {
+    #[cfg_attr(target_os = "macos", allow(unused_variables))]
+    let dirs = font_dirs();
+    #[cfg(target_os = "macos")]
+    {
+        let pingfang = scan_font_files(&["PingFang"]);
+        // 苹方 SC 三档；取不到时退回冬青黑体。
+        let cjk = if pingfang.is_empty() {
+            let heiti = scan_font_files(&["STHeiti", "Hiragino Sans GB"]);
+            [
+                find_face(&heiti, "STHeitiSC-Light"),
+                find_face(&heiti, "STHeitiSC-Medium"),
+                find_face(&heiti, "HiraginoSansGB-W6"),
+            ]
+        } else {
+            [
+                find_face(&pingfang, "PingFangSC-Regular"),
+                find_face(&pingfang, "PingFangSC-Medium"),
+                find_face(&pingfang, "PingFangSC-Semibold"),
+            ]
+        };
+        let gothic = scan_font_files(&["AppleSDGothicNeo"]);
+        let korean = [find_face(&gothic, "AppleSDGothicNeo-Regular"), find_face(&gothic, "AppleSDGothicNeo-SemiBold")];
+        (cjk, korean)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let cjk = [
+            find(&[("msyh.ttc", 1), ("NotoSansSC-Regular.otf", 0), ("NotoSansCJK-Regular.ttc", 2)], &dirs),
+            find(&[("msyhbd.ttc", 1), ("NotoSansSC-Medium.otf", 0), ("NotoSansCJK-Medium.ttc", 2)], &dirs),
+            find(&[("msyhbd.ttc", 1), ("NotoSansSC-Bold.otf", 0), ("NotoSansCJK-Bold.ttc", 2)], &dirs),
+        ];
+        let korean = [
+            find(&[("malgun.ttf", 0), ("NotoSansKR-Regular.otf", 0), ("NotoSansCJK-Regular.ttc", 1)], &dirs),
+            find(&[("malgunbd.ttf", 0), ("malgun.ttf", 0), ("NotoSansKR-Bold.otf", 0), ("NotoSansCJK-Bold.ttc", 1)], &dirs),
+        ];
+        (cjk, korean)
+    }
 }
 
 /// 装载三档字重。每档 = 拉丁字体 + 中文回退 + 韩文回退；缺哪个就跳过，最后兜底 egui 内置字体。
@@ -145,23 +311,28 @@ fn font_bytes(path:&Path)->Option<&'static [u8]>{
     Some(Box::leak(std::fs::read(path).ok()?.into_boxed_slice()))
 }
 
+
+
 fn build_fonts()->FontDefinitions {
+    #[cfg_attr(target_os = "macos", allow(unused_variables))]
     let dirs = font_dirs();
+    #[cfg(target_os = "macos")]
+    let latin = {
+        let files = scan_font_files(&["HelveticaNeue"]);
+        [
+            find_face(&files, "HelveticaNeue"),
+            find_face(&files, "HelveticaNeue-Medium"),
+            find_face(&files, "HelveticaNeue-Bold"),
+        ]
+    };
+    #[cfg(not(target_os = "macos"))]
     let latin = [
         find(&[("segoeui.ttf", 0), ("selawk.ttf", 0)], &dirs),
         find(&[("seguisb.ttf", 0), ("selawksb.ttf", 0), ("segoeuib.ttf", 0)], &dirs),
         find(&[("segoeuib.ttf", 0), ("selawkb.ttf", 0)], &dirs),
     ];
-    let cjk = [
-        find(&[("msyh.ttc", 1), ("NotoSansSC-Regular.otf", 0), ("NotoSansCJK-Regular.ttc", 2)], &dirs),
-        find(&[("msyhbd.ttc", 1), ("NotoSansSC-Medium.otf", 0), ("NotoSansCJK-Medium.ttc", 2)], &dirs),
-        find(&[("msyhbd.ttc", 1), ("NotoSansSC-Bold.otf", 0), ("NotoSansCJK-Bold.ttc", 2)], &dirs),
-    ];
 
-    let korean = [
-        find(&[("malgun.ttf", 0), ("NotoSansKR-Regular.otf", 0), ("NotoSansCJK-Regular.ttc", 1)], &dirs),
-        find(&[("malgunbd.ttf", 0), ("malgun.ttf", 0), ("NotoSansKR-Bold.otf", 0), ("NotoSansCJK-Bold.ttc", 1)], &dirs),
-    ];
+    let (cjk, korean) = cjk_faces();
 
     let mut fonts = FontDefinitions::default();
     let mut cache: Vec<(PathBuf, u32, String)> = Vec::new();
@@ -261,3 +432,34 @@ mod tests {
         for (name,font) in &fonts.font_data {assert!(std::sync::Arc::ptr_eq(font,&cloned.font_data[name]));}
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod mac_font_tests {
+    use super::*;
+    #[test]
+    fn macos_font_faces_cover_ui_and_cjk(){
+        let (cjk,korean)=cjk_faces();
+        for (label,faces) in [("cjk",&cjk[..]),("korean",&korean[..])]{
+            for (i,face) in faces.iter().enumerate(){
+                let face=face.as_ref().unwrap_or_else(||panic!("{label}[{i}] 没有找到字体"));
+                assert!(face.path.exists(),"{label}[{i}] 字体文件不存在：{}",face.path.display());
+            }
+        }
+        let ctx=egui::Context::default();
+        load_fonts(&ctx);
+        let _=ctx.run(Default::default(),|ctx|{
+            for weight in [W::Regular,W::Semibold,W::Bold]{
+                let font=font(14.0,weight);
+                for ch in "岛仔音乐专注健康置办待办邮箱额度日程天气监控异地月日周一二三四五六汉字".chars(){
+                    assert!(ctx.fonts(|f|f.has_glyph(&font,ch)),"缺少字形：{ch}，字体：{font:?}");
+                }
+                for ch in "0123456789:.-%/°".chars(){
+                    assert!(ctx.fonts(|f|f.has_glyph(&font,ch)),"缺少数字字形：{ch}，字体：{font:?}");
+                }
+            }
+        });
+    }
+}
+
+
+

@@ -281,25 +281,48 @@ pub fn forget_config() -> Result<(), String> {
 
 // ---------------------------------------------------------------- 凭据
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod secrets {
-    /// 凭据只进 Windows 凭据管理器；键是「平台:用户名」，值是密码。
+    /// 凭据只进系统凭据库（Windows 凭据管理器 / macOS 钥匙串）；键是「平台:用户名」，值是密码。
+    ///
+    /// 读取走进程内缓存：日历服务会周期性重连，每次都直接读钥匙串会在 macOS 上
+    /// 反复弹授权框（与 NOS 令牌同一个问题）。
+    #[cfg(target_os = "macos")]
+    const STORE: &str = "钥匙串";
+    #[cfg(windows)]
+    const STORE: &str = "凭据管理器";
+
     pub fn save(cfg: &super::Config, password: &str) -> Result<(), String> {
-        let entry = keyring::Entry::new(super::SERVICE, &name(cfg))
-            .map_err(|e| format!("凭据管理器不可用：{e}"))?;
-        entry.set_password(password).map_err(|e| format!("保存密码失败：{e}"))
+        let account = name(cfg);
+        let entry = keyring::Entry::new(super::SERVICE, &account)
+            .map_err(|e| format!("{STORE}不可用：{e}"))?;
+        entry.set_password(password).map_err(|e| format!("保存密码失败：{e}"))?;
+        crate::secret_cache::remember(super::SERVICE, &account, password);
+        Ok(())
     }
 
     pub fn load(cfg: &super::Config) -> Result<String, String> {
-        let entry = keyring::Entry::new(super::SERVICE, &name(cfg))
-            .map_err(|e| format!("凭据管理器不可用：{e}"))?;
-        entry.get_password().map_err(|_| "没有保存密码".to_string())
+        let account = name(cfg);
+        crate::secret_cache::get(super::SERVICE, &account, || {
+            let entry = keyring::Entry::new(super::SERVICE, &account)
+                .map_err(|e| format!("{STORE}不可用：{e}"))?;
+            match entry.get_password() {
+                Ok(password) => Ok(password),
+                Err(keyring::Error::NoEntry) => Err(crate::secret_cache::MISSING.to_string()),
+                Err(error) => Err(format!("读取密码失败：{error}（若系统弹出授权，请点「允许」）")),
+            }
+        })
+        .map_err(|error| {
+            if error == crate::secret_cache::MISSING { "没有保存密码".to_string() } else { error }
+        })
     }
 
     pub fn delete(cfg: &super::Config) {
-        if let Ok(entry) = keyring::Entry::new(super::SERVICE, &name(cfg)) {
+        let account = name(cfg);
+        if let Ok(entry) = keyring::Entry::new(super::SERVICE, &account) {
             let _ = entry.delete_credential();
         }
+        crate::secret_cache::forget(super::SERVICE, &account);
     }
 
     fn name(cfg: &super::Config) -> String {
@@ -307,13 +330,13 @@ pub mod secrets {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub mod secrets {
     pub fn save(_cfg: &super::Config, _password: &str) -> Result<(), String> {
-        Err("仅 Windows 支持凭据管理器".into())
+        Err("当前系统不支持凭据库".into())
     }
     pub fn load(_cfg: &super::Config) -> Result<String, String> {
-        Err("仅 Windows 支持凭据管理器".into())
+        Err("当前系统不支持凭据库".into())
     }
     pub fn delete(_cfg: &super::Config) {}
 }

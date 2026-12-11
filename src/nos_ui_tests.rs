@@ -352,3 +352,57 @@ fn nos_connection_inputs_keep_typed_text_across_frames() {
     assert!(visible(url),"地址输入后下一帧仍应可见");
     assert!(visible(token),"令牌输入后下一帧仍应可见");
 }
+
+/// 凭据库的说法要跟随平台：macOS 是「钥匙串」，Windows 是「凭据管理器」。
+#[test]
+fn credential_store_wording_matches_the_platform() {
+    use super::{ENV_LOCK, H};
+    let _g = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let mut h = H::new();
+    let _ = crate::nos::secrets::delete();
+    h.app.nos_token_draft = Some("pat-saved-for-wording".into());
+    let _ = crate::nos::secrets::save("pat-saved-for-wording");
+    h.ctx.set_embed_viewports(false);
+    let out = h
+        .ctx
+        .run(eframe::egui::RawInput::default(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| h.app.nos_settings(ui));
+        });
+    let texts: Vec<String> = out
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            eframe::egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    let wanted = if cfg!(target_os = "macos") { "macOS 钥匙串" } else { "Windows 凭据管理器" };
+    assert!(
+        texts.iter().any(|text| text.contains(wanted)),
+        "设置页应说明令牌存进{wanted}，实际文本：{texts:?}"
+    );
+    if let Some(dest) = std::env::var_os("DAOZAI_NOS_PREVIEW_DIR") {
+        let dest = std::path::PathBuf::from(dest);
+        std::fs::create_dir_all(&dest).unwrap();
+        let mut raster = crate::preview_raster::Raster::new(690, 900);
+        let out = h.ctx.run(
+            eframe::egui::RawInput {
+                screen_rect: Some(eframe::egui::Rect::from_min_size(
+                    eframe::egui::Pos2::ZERO,
+                    eframe::egui::vec2(690.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::egui::CentralPanel::default().show(ctx, |ui| h.app.nos_settings(ui));
+            },
+        );
+        raster.update_textures(&out.textures_delta);
+        raster.buf.fill([0.08, 0.09, 0.12, 1.0]);
+        raster.draw(&h.ctx.tessellate(out.shapes, out.pixels_per_point), out.pixels_per_point);
+        let mut rgba = Vec::new();
+        raster.to_rgba8(&mut rgba);
+        image::save_buffer(dest.join("nos-connection-macos.png"), &rgba, 690, 900, image::ColorType::Rgba8).unwrap();
+    }
+    let _ = crate::nos::secrets::delete();
+}

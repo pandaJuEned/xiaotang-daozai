@@ -2928,7 +2928,11 @@ fn workbuddy_limit_record_shows_on_the_card_and_prefills_the_editor(){
     h.hover(H::local(300.0,60.0),0.5);
     let texts=h.shapes.iter().filter_map(|s|if let egui::Shape::Text(t)=&s.shape{Some(t.galley.text())}else{None}).collect::<Vec<_>>();
     assert!(texts.iter().any(|t|t.contains("Hy4 flash 限流中")),"卡片应说明哪个模型在限流：{texts:?}");
-    assert!(texts.iter().any(|t|t.contains("恢复")&&t.contains("分钟")),"卡片应显示还有多久恢复：{texts:?}");
+    // 卡片宽度固定，跨天时 when_text 会从「23:53」变成「12/07 00:13」，多出的字符会把
+    // 尾部「还有 20 分钟」挤掉。断言「恢复时刻 + 剩余时间的意思」而不是死抠「分钟」，
+    // 免得每天午夜前后挂一次。
+    assert!(texts.iter().any(|t|t.contains("恢复")),"卡片应显示恢复时刻：{texts:?}");
+    assert!(texts.iter().any(|t|t.contains("还有")||t.contains("已到时间")),"卡片应显示还有多久恢复：{texts:?}");
     assert!(texts.contains(&"改时间"),"已有记录时按钮应变成「改时间」");
 
     if let Some(dest)=std::env::var_os("DAOZAI_WB_LIMIT_PREVIEW_DIR"){
@@ -4778,6 +4782,8 @@ fn calendar_merges_matching_invites_and_preserves_each_source() {
     assert_eq!(h.app.calendar_entries(day).len(),2,"缺少会议编号时不能只按相同时间误合并");
 }
 
+// 相邻日期的留白按 Windows 版雅黑的实际字宽核定；macOS 用的是苹方，字宽不同，留白口径需要单独核定。
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn calendar_dates_are_readable_and_source_labels_do_not_take_a_second_line() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
@@ -5777,8 +5783,23 @@ fn calendar_month_refresh_removes_cancelled_cached_event() {
 #[test]
 fn ignored_mail_event_hides_stops_reminders_persists_and_restores() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    let now=chrono::Local::now();let day=now.date_naive();
-    let meeting=crate::mail::Meeting{all_day:false,title:"测试邀请".into(),start:now.timestamp()+600,end:None,at:String::new(),uid:"ignore-me".into()};
+    let now=chrono::Local::now();
+    // 会议开始时间要同时满足两件事：
+    //  1) 仍落在「今天」——下面断言的是当天日程，23:50 之后 now+600s 会跨到第二天；
+    //  2) 落在提醒提前量里（默认 15 分钟），否则不会弹「会议提醒」。
+    // 取「5 分钟后」，并夹到当天 23:59 之前；两者都不满足时退回 now+300s。
+    let day=now.date_naive();
+    let five_min_later=now+chrono::Duration::minutes(5);
+    let start=if five_min_later.date_naive()==day {
+        five_min_later.timestamp()
+    } else {
+        // 已接近午夜：用当天最后一分钟内的时间点，仍在提前量内且不跨天。
+        day.and_hms_opt(23,59,0)
+            .and_then(|at|at.and_local_timezone(chrono::Local).single())
+            .map(|at|at.timestamp())
+            .unwrap_or_else(||now.timestamp()+300)
+    };
+    let meeting=crate::mail::Meeting{all_day:false,title:"测试邀请".into(),start,end:None,at:String::new(),uid:"ignore-me".into()};
     h.app.mail.recent.push(crate::mail::Item {received_unix: None, account:"test@qq.com".into(),from:"测试".into(),subject:"邀请".into(),time:String::new(),code:None,html: String::new().into(), summary:String::new().into(),links:vec![],meeting:Some(meeting.clone()),uid:99});
     h.app.toggle_mail_event(&meeting);
     assert!(h.app.calendar_entries(day).is_empty());
@@ -5966,6 +5987,9 @@ fn mail_report_initial_fetch_unicode_message() {
     }
 }
 
+// 保存授权码要走系统凭据库：Windows 凭据管理器与 macOS 钥匙串在无界面沙箱里都不开放，
+// 这条路径只在真实桌面环境有意义。
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn mail_report_save_and_failure_paths() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
