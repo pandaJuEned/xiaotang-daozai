@@ -615,13 +615,36 @@ pub mod secrets {
     }
 }
 
-#[cfg(not(windows))]
+// macOS 的 keyring 后端是系统钥匙串，接口与 Windows 凭据管理器一致。
+#[cfg(target_os = "macos")]
+pub mod secrets {
+    /// 授权码只进系统钥匙串；键是邮箱地址，值是授权码。
+    pub fn save(email: &str, password: &str) -> Result<(), String> {
+        let entry = keyring::Entry::new(super::SERVICE, &email.to_ascii_lowercase())
+            .map_err(|e| format!("钥匙串不可用：{e}"))?;
+        entry.set_password(password).map_err(|e| format!("保存授权码失败：{e}"))
+    }
+
+    pub fn load(email: &str) -> Result<String, String> {
+        let entry = keyring::Entry::new(super::SERVICE, &email.to_ascii_lowercase())
+            .map_err(|e| format!("钥匙串不可用：{e}"))?;
+        entry.get_password().map_err(|_| "没有保存授权码".to_string())
+    }
+
+    pub fn delete(email: &str) {
+        if let Ok(entry) = keyring::Entry::new(super::SERVICE, &email.to_ascii_lowercase()) {
+            let _ = entry.delete_credential();
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub mod secrets {
     pub fn save(_email: &str, _password: &str) -> Result<(), String> {
-        Err("仅 Windows 支持凭据管理器".into())
+        Err("当前系统不支持凭据管理器".into())
     }
     pub fn load(_email: &str) -> Result<String, String> {
-        Err("仅 Windows 支持凭据管理器".into())
+        Err("当前系统不支持凭据管理器".into())
     }
     pub fn delete(_email: &str) {}
 }

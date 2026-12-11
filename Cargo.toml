@@ -1,6 +1,6 @@
 [package]
 name = "daozai"
-version = "0.9.1"
+version = "0.9.2"
 edition = "2021"
 license = "MIT"
 description = "岛仔：Windows 顶部的桌面伙伴与信息岛"
@@ -51,9 +51,26 @@ chrono = "0.4"
 chrono-tz = "0.10"
 rrule = "0.14.0"
 
-# Linux 下 winit 至少要一个后端才能编译（只用于开发/录制，正式目标是 Windows）。
+# Linux 下 winit 至少要一个后端才能编译（只用于开发/录制）。
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11"] }
+
+# macOS：复用 Windows 版的音频解码与凭据、邮件链路，保持功能一致。
+[target.'cfg(target_os = "macos")'.dependencies]
+rodio = { version = "0.23", default-features = false, features = ["playback", "mp3", "flac", "vorbis", "wav", "mp4"] }
+keyring = { version = "3", features = ["apple-native"] }
+imap = "2.4"
+imap-proto = "0.10.2"
+native-tls = "0.2"
+objc2 = "0.6"
+foreign-types = "0.5"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+block2 = "0.6"
+dispatch2 = "0.3"
+core-graphics = "0.23"
+# 系统监控：直接调 Mach 内核接口读 CPU tick / 内存页，比每秒 fork `top` 便宜得多。
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # WebDAV 音乐的内置播放：解码（symphonia）+ WASAPI 输出（cpal）。

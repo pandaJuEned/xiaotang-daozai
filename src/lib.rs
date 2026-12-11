@@ -9,6 +9,7 @@
 pub mod display_layout;
 mod mail_privacy;
 pub mod poll_clock;
+pub mod secret_cache;
 pub mod remote_pages;
 pub mod resources;
 pub mod nos_server;
@@ -39,7 +40,7 @@ pub mod model;
 pub mod monitor;
 pub mod webdav;
 pub mod webdav_nos;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod webdav_player;
 pub mod webdav_ui;
 pub mod renderer;
@@ -87,6 +88,8 @@ pub mod composition;
 pub mod system;
 #[cfg(windows)]
 pub mod monitor_win;
+#[cfg(target_os = "macos")]
+pub mod monitor_mac;
 pub mod paint;
 pub mod shape;
 mod fluid;
@@ -100,6 +103,8 @@ pub use updates::record_install_size;
 
 #[cfg(windows)]
 pub mod native;
+#[cfg(target_os = "macos")]
+pub mod native_mac;
 #[cfg(windows)]
 pub mod wechat;
 #[cfg(windows)]

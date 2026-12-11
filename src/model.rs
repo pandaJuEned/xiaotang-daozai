@@ -22,7 +22,30 @@ pub fn config_dir() -> PathBuf {
     if let Ok(root) = std::env::var("DAOZAI_DATA_DIR") {
         return PathBuf::from(root);
     }
-    env_dir("APPDATA").join("Daozai")
+    platform_config_root().join("Daozai")
+}
+
+/// 配置根目录：Windows 用 APPDATA，macOS 用 Application Support，其余按 XDG。
+fn platform_config_root() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join("Library/Application Support");
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            return PathBuf::from(appdata);
+        }
+        if let Ok(config) = std::env::var("XDG_CONFIG_HOME") {
+            return PathBuf::from(config);
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(".config");
+        }
+    }
+    PathBuf::from(".")
 }
 
 fn read_kv(path: &Path) -> Vec<(String, String)> {

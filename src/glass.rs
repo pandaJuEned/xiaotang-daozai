@@ -130,6 +130,19 @@ pub fn glass_tint(backdrop: Option<[f32; 3]>, blurred: bool) -> f32 {
     }
 }
 
+/// 没有系统背景模糊时的玻璃着色量（macOS）。
+///
+/// 这条路上没有任何真实模糊，透出来的就是桌面本身的细节：只按对比度算出来的着色
+/// （浅色桌面约 0.6）会让桌面文字直接穿过岛体，看着像半透明贴纸而不是玻璃。
+/// 桌面再亮也只透一点点，停在山内可读、又看得出是玻璃的区间。
+pub fn glass_tint_opaque(backdrop: Option<[f32; 3]>) -> f32 {
+    let tint = glass_tint(backdrop, false);
+    tint.max(OPAQUE_GLASS_MIN)
+}
+
+/// 无模糊时玻璃的最小着色量：低于它，桌面内容会明显穿透岛体。
+pub const OPAQUE_GLASS_MIN: f32 = 0.80;
+
 /// 浅色毛玻璃的着色量（叠在模糊之上的白色玻璃底，0..1），让深色文字达到 4.8:1。
 /// 深色背景对深色文字最不利，所以没有采样时按偏暗的背景估计。
 pub fn light_tint(backdrop: Option<[f32; 3]>, blurred: bool) -> f32 {

@@ -4,7 +4,7 @@
 //! - 把 NOS Web 端当作**独立服务**控制启停（进程管理在 `nos_server.rs`）；
 //! - 配置连接信息、显示开关与今日课程一览。
 //!
-//! 令牌不落盘配置文件，只进 Windows 凭据管理器；启动本地服务时同一份令牌会作为
+//! 令牌不落盘配置文件，只进系统凭据库（Windows 凭据管理器 / macOS 钥匙串）；启动本地服务时同一份令牌会作为
 //! `NOS_API_TOKEN` 注入 uvicorn 进程，服务端与客户端天然对齐。
 
 use eframe::egui::{self, RichText};
@@ -108,7 +108,9 @@ impl App {
         if self.nos_token_draft.is_none() {
             self.nos_token_draft = Some(crate::nos::secrets::load().unwrap_or_default());
         }
-        let token_known = crate::nos::secrets::load().is_ok();
+        // 「是否已保存」只查缓存，不读钥匙串：这一行每帧都会执行，
+        // 直接读会在 macOS 上不停弹授权框（用户点「始终允许」也追不上）。
+        let token_known = crate::nos::secrets::cached_state().unwrap_or(false);
         let server_enabled = self.settings.nos_server_enabled;
 
         settings_label(ui, "连接");
@@ -127,6 +129,12 @@ impl App {
             });
             ui.add_space(4.0);
             ui.small("令牌由服务端环境变量 NOS_API_TOKEN 提供；服务器未配置时接口一律拒绝访问。");
+            // macOS 不能写 cfg 到语句上：这里按运行平台选文案，编译期仍是一个分支。
+            ui.small(if cfg!(target_os = "macos") {
+                "令牌只存进 macOS 钥匙串，不写入配置文件；首次读取时系统会弹出钥匙串授权，请点「允许」。"
+            } else {
+                "令牌只存进 Windows 凭据管理器，不写入配置文件。"
+            });
             if server_enabled {
                 ui.small("本地服务模式：令牌留空时点「启动」会自动生成并保存，地址也会自动对齐；要指定令牌才点「保存令牌」。服务还没起来时「保存并测试连接」报连接失败是正常的。");
             } else {
@@ -150,7 +158,7 @@ impl App {
                         match crate::nos::secrets::save(&value) {
                             Ok(()) => {
                                 self.nos_token_draft = Some(value);
-                                self.say("访问令牌已保存到 Windows 凭据管理器，可以启动本地服务了");
+                                self.say(if cfg!(target_os = "macos") { "访问令牌已保存到 macOS 钥匙串，可以启动本地服务了" } else { "访问令牌已保存到 Windows 凭据管理器，可以启动本地服务了" });
                             }
                             Err(error)=>self.say(format!("保存令牌失败：{error}")),
                         }

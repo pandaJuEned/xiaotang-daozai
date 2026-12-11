@@ -146,7 +146,7 @@ Windows 桌面伙伴，把消息、音乐、日程、天气、AI 额度和系统
 
 **更新**：设置 → 关于 → 检查更新。支持应用内下载、校验后重启更新，也可从发布页下载覆盖安装；升级保留原设置和数据，卸载同样保留用户数据。下载窗口提供夸克网盘备用入口。
 
-**系统**：Windows 10／11 x64。默认使用 OpenGL，初始化失败时自动尝试 Direct3D 12。Windows 11 已进行本机实测，Windows 10、不同显卡及多屏组合仍需更多反馈。暂不提供 macOS、Linux 或 ARM64 成品包。
+**系统**：Windows 10／11 x64 与 macOS（Apple Silicon）。Windows 默认使用 OpenGL，初始化失败时自动尝试 Direct3D 12；macOS 版在 Apple Silicon 上本机实测，功能与 Windows 对齐，差异见[使用指南](docs/USAGE.md)里的「macOS 上的差异」。Windows 10、不同显卡及多屏组合仍需更多反馈；暂不提供 Linux 或 ARM64 成品包。
 
 当前程序未做商业代码签名，Windows 可能提示未知发布者；请核对仓库来源与文件校验值。更多操作见 [使用指南](docs/USAGE.md)。
 

@@ -29,7 +29,7 @@ const PING_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 启动一台本机 NOS Web 服务所需的全部信息。
 ///
-/// `token` 来自 Windows 凭据管理器（与 `nos.rs` 共用），只作为子进程环境变量注入，
+/// `token` 来自系统凭据库（与 `nos.rs` 共用），只作为子进程环境变量注入，
 /// 不写进 `settings.txt`。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {

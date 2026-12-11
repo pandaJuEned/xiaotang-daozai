@@ -831,6 +831,8 @@ pub struct App {
     fluid_title:String,
     screen:Option<Rect>,
     pub(crate) settings_focus_requested:bool,
+    /// macOS：设置窗口刚打开的一小段时间内持续尝试让它成为键盘窗口。
+    pub(crate) settings_activate_until:Option<std::time::Instant>,
     pub(crate) settings_tab:usize,
     /// 合并页「课表与多端」内部的分段：0 课表，1 多端同步。
     pub(crate) nos_sync_section:u8,
@@ -1049,7 +1051,7 @@ impl App {
             media_anchor: (String::new(), 0.0, 0.0, false),
             media: NowPlaying::default(),
             music_artwork: None,
-            forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_tab:0, nos_sync_section:0, gitea_token_draft: None, remote_group: 0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None, todo_reminder:None,
+            forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, settings_focus_requested:false, settings_activate_until:None, settings_tab:0, nos_sync_section:0, gitea_token_draft: None, remote_group: 0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None, todo_reminder:None,
             monitor_cfg: crate::monitor::MonitorConfig::load(), monitor_open: false, remote_monitor_open: false,
             monitor_interfaces: Vec::new(), monitor_history: None,
             monitor_trend: Default::default(), monitor_last: None,
@@ -1350,7 +1352,7 @@ impl App {
         self.nos_url_draft = None;
     }
 
-    /// 课表配置：地址来自设置，令牌来自 Windows 凭据管理器。
+    /// 课表配置：地址来自设置，令牌来自系统凭据库。
     /// 令牌取不到时返回空串（模块视为未配置，不留空转的线程）。
     pub fn nos_config(&self) -> crate::nos::Config {
         crate::nos::Config {
@@ -1403,6 +1405,13 @@ impl App {
                 percent: power.battery_percent.map(|percent| percent.round().clamp(0.0, 100.0) as u8),
                 charging: power.charging == Some(true),
                 ac_online: power.ac_online == Some(true),
+                discharging: power.discharging,
+                charge_w: power.charge_w,
+                discharge_w: power.discharge_w,
+                remaining_wh: power.remaining_wh,
+                runtime_secs: power.runtime_secs,
+                ac_power_w: power.ac_power_w,
+                battery_temp_c: power.battery_temp_c,
             })
         });
         crate::sync::PresenceOut {
@@ -1940,6 +1949,8 @@ impl App {
     pub fn open_settings(&mut self){
         self.settings_open=true;
         self.settings_focus_requested=true;
+        // macOS：窗口首次显示时还不可见，Focus 命令会被 winit 忽略；给后续几帧留出重试窗口。
+        self.settings_activate_until=Some(std::time::Instant::now()+std::time::Duration::from_secs(3));
     }
     pub fn open_settings_category(&mut self,category:usize){
         self.settings_category=category.min(3);
@@ -2195,7 +2206,16 @@ impl App {
         if let Some(at_top)=env.browser_at_top {self.browser_at_top=at_top;}
         self.screen=env.screen;
         if self.settings.skin.is_glass() {
-            let target=if self.settings.skin==model::Skin::GlassLight {glass::light_tint(env.backdrop,env.glass_blur)}else{glass::glass_tint(env.backdrop,env.glass_blur)};
+            // 没有系统背景模糊时（macOS），玻璃只能靠着色保证可读性，取与「无模糊」同一档更实的底色。
+            // macOS 没有系统级窗口模糊：毛玻璃只能靠自身底色保证可读，取更实的一档。
+            #[cfg(target_os = "macos")]
+            let target = if self.settings.skin==model::Skin::GlassLight {
+                glass::light_tint(env.backdrop, false)
+            } else {
+                glass::glass_tint_opaque(env.backdrop)
+            };
+            #[cfg(not(target_os = "macos"))]
+            let target = if self.settings.skin==model::Skin::GlassLight {glass::light_tint(env.backdrop,env.glass_blur)}else{glass::glass_tint(env.backdrop,env.glass_blur)};
             self.glass_tint=if self.glass_tint<=0.0 {target}else{anim::approach(self.glass_tint,target,3.0,dt)};
         }
         let browser_minimal=self.settings.browser_minimal && self.browser_at_top;
@@ -2502,9 +2522,16 @@ impl App {
         if reveal > 0.004 && !banner && !restoring_lyrics {
             let c = base.shifted(0.0, (1.0 - reveal) * -5.0).faded(reveal);
             let c = if reveal < 0.6 { c.ghost() } else { c };
-            // 编辑器沿用旧版式坐标，跟页面内容一起纵向铺满。
-            let editor_c = c.stretched_to(140.0,PH);
-            if self.calendar.draft.is_some(){self.draw_calendar_editor(&editor_c);}else if self.task_dialog.is_some(){self.draw_task_editor(&editor_c);}else{self.panel_body(&c, env, &mut cmds);}
+            // 编辑器沿用旧版式坐标，跟页面内容一起纵向铺满。日历编辑器原本就画在
+            // 216 高的日历页里（保存/删除按钮在 y=188..210），铺满要按 216 换算；
+            // 待办编辑器沿用 140 的旧版式。
+            if self.calendar.draft.is_some(){
+                self.draw_calendar_editor(&c.stretched_to(self.page_design_h(CALENDAR_PAGE),PH));
+            }else if self.task_dialog.is_some(){
+                self.draw_task_editor(&c.stretched_to(140.0,PH));
+            }else{
+                self.panel_body(&c, env, &mut cmds);
+            }
             if !self.toast_below {self.toast_layer(&c,106.0);}
         }
         // 岛下的确认提示使用独立裁剪区域，收起时跟随岛体下沿。
@@ -2522,7 +2549,7 @@ impl App {
         }
 
         if self.task_dialog.is_some() && reveal>0.9 {self.task_editor_inputs(ui,origin,content_ys,&mut cmds);}
-        if self.calendar.draft.is_some() && reveal>0.9 {self.calendar_editor_inputs(ui,origin,content_ys,&mut cmds);}
+        if self.calendar.draft.is_some() && reveal>0.9 {self.calendar_editor_inputs(ui,origin,PH/self.page_design_h(CALENDAR_PAGE),&mut cmds);}
 
         // ---------- 输出 ----------
         let rel = |r: Rect| r.translate(-win.min.to_vec2());
@@ -3557,7 +3584,7 @@ impl App {
     /// 把它现有的状态映射成一条 `NowPlaying`，岛上的封面、歌词、进度和音量
     /// 才能跟其他播放器一样显示；没在播放时返回 `None`，交回系统会话。
     pub(crate) fn local_now_playing(&self) -> Option<NowPlaying> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             use crate::webdav_player::Status;
             let state = self.webdav.engine.as_ref()?.snapshot();
@@ -3585,7 +3612,7 @@ impl App {
                 volume: Some((state.volume as u32, state.muted)),
             })
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             None
         }
@@ -3595,21 +3622,21 @@ impl App {
     /// WebDAV 播放器是否还持有可出声的引擎（下载中 / 播放中 / 暂停）。
     /// 终止播放后引擎被丢弃，这里返回 false，停止按钮随即变灰。
     pub fn webdav_active(&self) -> bool {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             use crate::webdav_player::Status;
             self.webdav.engine.as_ref().is_some_and(|engine| {
                 matches!(engine.snapshot().status, Status::Downloading(_) | Status::Playing | Status::Paused)
             })
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             false
         }
     }
 
     pub fn webdav_buffering(&self) -> Option<(f32, String)> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             use crate::webdav_player::Status;
             let state = self.webdav.engine.as_ref()?.snapshot();
@@ -3619,7 +3646,7 @@ impl App {
                 _ => None,
             };
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             None
         }
@@ -3627,7 +3654,7 @@ impl App {
 
     /// 播放失败的原因；下载/解码出错时非空。
     pub fn webdav_failure(&self) -> Option<String> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             use crate::webdav_player::Status;
             let state = self.webdav.engine.as_ref()?.snapshot();
@@ -3636,7 +3663,7 @@ impl App {
                 _ => None,
             };
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             None
         }
@@ -3644,12 +3671,12 @@ impl App {
 
     /// 当前 WebDAV 曲目的可续播地址（接力用）；没在放 WebDAV 时为空。
     pub fn webdav_current_url(&self) -> Option<String> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let state = self.webdav.engine.as_ref()?.snapshot();
             return state.current().map(|track| track.url.clone());
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             None
         }
@@ -3658,7 +3685,7 @@ impl App {
     /// 被其它设备接管：本机立刻停止出声。
     /// WebDAV 由岛仔自己出声，直接暂停；系统播放器返回来源名，由 Shell 发 Pause。
     pub fn pause_local_music(&mut self) -> Option<String> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             if self.local_now_playing().is_some() {
                 if let Some(engine) = &self.webdav.engine {
@@ -3676,7 +3703,7 @@ impl App {
 
     /// 岛上与音乐页的播放控制：WebDAV 出声时改为控制它自己，返回 true 表示已处理。
     pub fn local_transport(&mut self, command: &Transport) -> bool {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             if self.local_now_playing().is_none() {
                 return false;
@@ -3694,7 +3721,7 @@ impl App {
             self.webdav.draft = None;
             true
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = command;
             false

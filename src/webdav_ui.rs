@@ -50,7 +50,7 @@ pub struct Ui {
     pub volume_draft: Option<u8>,
     tx: Option<mpsc::Sender<Msg>>,
     rx: Option<mpsc::Receiver<Msg>>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub engine: Option<crate::webdav_player::Engine>,
 }
 
@@ -84,7 +84,7 @@ impl Default for Ui {
             volume_draft: None,
             tx: None,
             rx: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             engine: None,
         }
     }
@@ -303,7 +303,7 @@ impl App {
                 if managed {
                     "密码由 NOS 下发后存进本机凭据管理器。改连接请到 NOS Web「我的」页，改完点「从 NOS 重新获取」。"
                 } else {
-                    "密码保存在 Windows 凭据管理器，配置文件只记地址、账号与当前目录。只支持 https，本机回环可用 http。"
+                    if cfg!(target_os = "macos") { "密码保存在 macOS 钥匙串，配置文件只记地址、账号与当前目录。只支持 https，本机回环可用 http。" } else { "密码保存在 Windows 凭据管理器，配置文件只记地址、账号与当前目录。只支持 https，本机回环可用 http。" }
                 },
             );
         });
@@ -320,7 +320,7 @@ impl App {
 
     /// 岛仔音乐页点「播放」：从当前播放列表起播。返回是否成功起播。
     pub fn webdav_play_queue(&mut self, ctx: &egui::Context) -> bool {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             // 已经在下载这一首：重复点播放只会从头再下一次，直接忽略。
             if self.webdav_buffering().is_some() {
@@ -364,7 +364,7 @@ impl App {
             }
             return true;
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = ctx;
             false
@@ -373,7 +373,7 @@ impl App {
 
     /// 岛仔音乐页点列表里的某一首：从该下标起播。
     pub fn webdav_play_index(&mut self, index: usize, ctx: &egui::Context) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let playlist = self.webdav.playlist();
             if index >= playlist.len() {
@@ -406,7 +406,7 @@ impl App {
                 engine.set_order(self.webdav_order());
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = (index, ctx);
         }
@@ -458,7 +458,7 @@ impl App {
             self.say("已接手播放；对方的曲目只能在它那台机器上续播");
             return;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let playlist = self.webdav.playlist();
             let (tracks, index): (Vec<crate::webdav_player::Track>, usize) =
@@ -500,7 +500,7 @@ impl App {
                 engine.seek(position.max(0.0));
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = (track, position, ctx);
         }
@@ -534,11 +534,11 @@ impl App {
 
     /// 终止 WebDAV 播放：停线程并丢弃引擎，下次起播重新建一个。
     pub fn webdav_stop(&mut self) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(engine) = self.webdav.engine.take() {
             engine.stop();
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = &mut self.webdav;
         }
@@ -728,7 +728,7 @@ impl App {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn play_webdav_queue(&mut self, ctx: &egui::Context) {
         let playlist: Vec<crate::webdav_player::Track> = self.webdav.queue.iter()
             .map(|item| crate::webdav_player::Track { name: item.name.clone(), url: item.url.clone() })
@@ -752,10 +752,10 @@ impl App {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn play_webdav_queue(&mut self, _ctx: &egui::Context) {}
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn play_webdav(&mut self, entry: &Entry, ctx: &egui::Context) {
         let playlist: Vec<crate::webdav_player::Track> = self
             .webdav
@@ -786,15 +786,15 @@ impl App {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn play_webdav(&mut self, _entry: &Entry, _ctx: &egui::Context) {}
 
     fn webdav_transport(&mut self, ui: &mut egui::Ui) {
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = ui;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             use crate::webdav_player::Status;
 

@@ -70,7 +70,7 @@ impl App {
             setting_row(
                 ui,
                 "启用同步",
-                "接入 NOS 后，让多台 Windows 上的岛仔共用待办、饮水、番茄、日程与账号级设置；关闭时完全不联网",
+                "接入 NOS 后，让多台电脑上的岛仔共用待办、饮水、番茄、日程与账号级设置；关闭时完全不联网",
                 &mut self.settings.sync_enabled,
             );
             if self.settings.sync_enabled != before {
@@ -113,8 +113,13 @@ impl App {
                 }
             });
             ui.small(format!(
-                "设备 id {} · Windows · 应用版本 {}",
+                "设备 id {} · {} · 应用版本 {}",
                 short_id(&self.sync_device.id),
+                match crate::sync::platform() {
+                    "macos" => "macOS",
+                    "windows" => "Windows",
+                    other => other,
+                },
                 env!("CARGO_PKG_VERSION")
             ));
             ui.small("名称会显示在其他设备的列表里；设备 id 只在首次启动时生成，不随改名变化。");

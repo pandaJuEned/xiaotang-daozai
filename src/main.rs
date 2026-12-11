@@ -31,7 +31,11 @@ struct Shell {
     placement_at: PollClock,
     placement_scale: f32,
     /// 上次定位时的目标屏幕与水平位置；变化后立即重新定位，不等下一次轮询。
-    placement_key: (String, i32, daozai::model::Dock, bool),
+    /// 上次定位时的目标屏幕、水平位置、停靠边、避让顶栏与岛体大小。
+    placement_key: (String, i32, daozai::model::Dock, bool, i32),
+    /// 上一次「自动纠偏」的时间与次数：设备持续拒绝落位时逐步退避，避免每秒重发命令。
+    #[cfg(target_os = "macos")]
+    placement_retry: (Option<std::time::Instant>, u32),
     win_x: f32,
     sys: (Option<u8>, bool, PollClock),
     #[cfg(windows)]
@@ -55,16 +59,24 @@ struct Shell {
     /// 后台线程正在唤起消息客户端。
     #[cfg(windows)]
     tray_opening:Option<(app::Unread,std::sync::mpsc::Receiver<Result<(),OpenError>>)>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     hidden: bool,
     /// 毛玻璃皮肤的背景亮度采样（仅毛玻璃皮肤运行）。
     #[cfg(windows)]
     backdrop: Option<daozai::backdrop::Sampler>,
     #[cfg(windows)]
     native: Option<daozai::native::Window>,
+    #[cfg(target_os = "macos")]
+    native: Option<daozai::native_mac::Window>,
+    /// 毛玻璃皮肤的背景亮度采样（macOS 版）。
+    #[cfg(target_os = "macos")]
+    backdrop: Option<daozai::native_mac::Backdrop>,
+    /// 菜单栏图标（macOS 上的「托盘」）。持有到进程结束。
+    #[cfg(target_os = "macos")]
+    menubar: Option<objc2::rc::Retained<daozai::native_mac::MenuTarget>>,
     #[cfg(windows)]
     tray: Option<daozai::tray::Tray>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     autostart: bool,
     /// v0.5.4：蓝牙音频设备（后台线程推送）与音量回声的静默窗口。
     #[cfg(windows)]
@@ -85,11 +97,10 @@ struct Shell {
     quota: daozai::quota::Service,
     quota_sig: Option<(bool,Vec<daozai::quota::Account>)>,
     quota_at: PollClock,
-    /// P2/P3：系统监控采集服务与最近一帧快照（仅 Windows）。
+    /// P2/P3：系统监控采集服务与最近一帧快照（Windows 与 macOS 各有一套采集层，
+    /// 对外是同一个 `Service` 接口，外壳无需区分平台）。
     /// 配置只有一份，放在 `app.monitor_cfg`，设置页与托盘共用，避免两处不同步。
-    #[cfg(windows)]
-    monitor: Option<daozai::monitor_win::Service>,
-    #[cfg(windows)]
+    monitor: Option<daozai::monitor::Service>,
     monitor_state: Option<daozai::monitor::MonitorSnapshot>,
     /// 课表服务（NOS）。跨平台，配置就绪且开关打开时才存在。
     nos: Option<daozai::nos::Service>,
@@ -124,7 +135,6 @@ const MODULE_OFF:&str="该功能已在「页面管理」中关闭";
 impl Shell {
     /// 按模块开关启停后台服务：关闭的模块不保留任何线程，重新开启时从头对齐配置。
     fn reconcile_modules(&mut self,ctx:&egui::Context){
-        #[cfg(windows)]
         {
             // 资源保护熔断时一并停掉采样，与其他后台任务同一策略。
             // 页面被关掉、又没开常驻栏网速与监控窗口时停采样，符合「关闭的功能不在后台运行」。
@@ -135,7 +145,7 @@ impl Shell {
             let on=self.app.monitor_cfg.enabled && wanted && !daozai::resources::GUARD.tripped();
             if on!=self.monitor.is_some() {
                 self.monitor=if on {
-                    Some(daozai::monitor_win::Service::start(ctx.clone(),self.app.monitor_cfg.clone(),self.app.settings.elevated_sensors))
+                    Some(daozai::monitor::Service::start(ctx.clone(),self.app.monitor_cfg.clone(),self.app.settings.elevated_sensors))
                 } else { None };
                 if !on {self.monitor_state=None;}
             }
@@ -146,7 +156,8 @@ impl Shell {
         if cal_on!=self.cal.is_some() {self.cal=cal_on.then(daozai::calendar::Service::start);self.cal_sig=None;}
         // 课表：配置就绪（地址 + 令牌都有）且开关打开时才起线程。
         // 令牌在凭据管理器里，取不到时视为未配置，不留空转的线程。
-        let nos_cfg=self.app.nos_config();
+        // 开关关着时连凭据都不读：macOS 上每次读钥匙串都是一次可能弹授权框的访问。
+        let nos_cfg=if self.app.settings.nos_enabled {self.app.nos_config()} else {daozai::nos::Config::default()};
         let nos_on=self.app.settings.nos_enabled && nos_cfg.ready();
         if nos_on!=self.nos.is_some() {
             self.nos=if nos_on {Some(daozai::nos::Service::start(ctx.clone(),nos_cfg))} else {None};
@@ -191,10 +202,9 @@ impl Shell {
         diagnostics::startup("加载本地配置");
         let mut app = App::new(&cc.egui_ctx, Options::default());
         app.render_compat_running=running_compat;
-        #[cfg(windows)]
         {
             // P4：网卡列表只在启动时取一次，热插拔后重启生效（与设置页下拉共用）。
-            app.monitor_interfaces = daozai::monitor_win::list_interfaces()
+            app.monitor_interfaces = daozai::monitor::list_interfaces()
                 .into_iter().map(|i|(i.index,i.name)).collect();
         }
         #[cfg(feature="record")] let quota_demo=std::env::var("DAOZAI_QUOTA_DEMO").is_ok();
@@ -216,6 +226,8 @@ impl Shell {
         media_enabled.store(app.settings.visible_pages[0],std::sync::atomic::Ordering::Relaxed);
         #[cfg(windows)]
         let autostart = daozai::tray::autostart_enabled();
+        #[cfg(target_os = "macos")]
+        let autostart = daozai::native_mac::autostart_enabled();
         #[cfg(windows)]
         let tray = app.start_tray(daozai::tray::State {
             pet: app.settings.pet,
@@ -232,7 +244,7 @@ impl Shell {
         #[cfg(windows)] let system_state=daozai::system::Snapshot::default();
         #[cfg(windows)] let system_rx=daozai::system::observe(cc.egui_ctx.clone(),system_state.clone(),initial_input);
         // 岛体大小只作用于主窗口，在首帧之前生效，避免启动时先按 100% 闪一下。
-        #[cfg(windows)] eframe::set_root_viewport_scale(app.settings.island_scale());
+        #[cfg(any(windows, target_os = "macos"))] eframe::set_root_viewport_scale(app.settings.island_scale());
         Self {
             app,
             t0: Instant::now(),
@@ -250,7 +262,9 @@ impl Shell {
             placed: false,
             placement_at: PollClock::default(),
             placement_scale: 0.0,
-            placement_key: (String::new(), 0, daozai::model::Dock::Top, true),
+            placement_key: (String::new(), 0, daozai::model::Dock::Top, true, 1000),
+            #[cfg(target_os = "macos")]
+            placement_retry: (None, 0),
             win_x: 0.0,
             sys: (None, false, PollClock::default()),
             #[cfg(windows)]
@@ -265,13 +279,17 @@ impl Shell {
             #[cfg(windows)] unread_at:PollClock::default(),
             #[cfg(windows)] opening_messenger:None,
             #[cfg(windows)] tray_opening:None,
-            #[cfg(windows)] hidden:false,
+            #[cfg(any(windows, target_os = "macos"))] hidden:false,
             #[cfg(windows)] backdrop:None,
             #[cfg(windows)]
             native: daozai::native::Window::new(cc),
+            #[cfg(target_os = "macos")]
+            native: daozai::native_mac::Window::new(cc),
+            #[cfg(target_os = "macos")] backdrop: None,
+            #[cfg(target_os = "macos")] menubar: daozai::native_mac::install_menubar(autostart),
             #[cfg(windows)]
             tray,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             autostart,
             #[cfg(windows)]
             bt_rx: None,
@@ -284,8 +302,8 @@ impl Shell {
             cal_sig: None,
             clipboard_watch: None,
             quota: daozai::quota::Service::start(), quota_sig: None, quota_at: PollClock::default(),
-            #[cfg(windows)] monitor: None,
-            #[cfg(windows)] monitor_state: None,
+            monitor: None,
+            monitor_state: None,
             nos: None,
             nos_test_rx: None,
             nos_life_write_rx: None,
@@ -399,6 +417,45 @@ impl Shell {
         self.nos_server_ready_rx = None;
     }
 
+    /// 纠偏是否该再试一次。连续失败时逐步退避（1s → 2s → 4s …，上限 30s）。
+    ///
+    /// 每次下发位置命令都会让 AppKit 把主窗口提到前面，可能抢走设置窗口的键盘焦点。
+    /// 正常情况一两次就落位；若系统持续拒绝（例如屏幕正在切换分辨率），退避可以
+    /// 避免每秒都打扰一次，同时仍然会一直重试，不会像旧实现那样永久停在错的位置。
+    #[cfg(target_os = "macos")]
+    fn placement_retry_due(&self, base: Duration) -> bool {
+        let (at, tries) = self.placement_retry;
+        let Some(at) = at else { return true };
+        let exponent = tries.min(5); // 2^5 = 32，倍率封顶
+        let interval = base.saturating_mul(1u32 << exponent).min(Duration::from_secs(30));
+        at.elapsed() >= interval
+    }
+
+    /// 处理菜单栏图标的点击（macOS 上的托盘）。
+    #[cfg(target_os = "macos")]
+    fn poll_menubar(&mut self, ctx: &egui::Context) {
+        for event in daozai::native_mac::take_events() {
+            match event {
+                daozai::native_mac::MenuEvent::Settings => self.app.open_settings(),
+                daozai::native_mac::MenuEvent::ToggleAutostart => {
+                    let want = !self.autostart;
+                    match daozai::native_mac::set_autostart(want) {
+                        Ok(()) => {
+                            self.autostart = want;
+                            self.app.say(if want { "已设为登录时启动" } else { "已取消登录时启动" });
+                        }
+                        Err(error) => self.app.say(error),
+                    }
+                }
+                daozai::native_mac::MenuEvent::Quit => {
+                    self.app.save_window_before_exit();
+                    std::process::exit(0);
+                }
+            }
+            ctx.request_repaint();
+        }
+    }
+
     #[cfg(windows)]
     fn poll_tray(&mut self) {
         use daozai::tray::{self, Event};
@@ -459,6 +516,8 @@ impl Shell {
         let origin = ctx.input(|i| i.viewport().outer_rect).map(|r| r.min).unwrap_or(Pos2::new(self.win_x, 0.0));
         #[cfg(windows)]
         let origin=self.native.as_ref().and_then(|w|w.logical_origin(ppp)).unwrap_or(origin);
+        #[cfg(target_os = "macos")]
+        let origin=self.native.as_ref().and_then(|w|w.logical_origin()).unwrap_or(origin);
         let cursor = cursor_logical(ppp).map(|(x, y)| Pos2::new(x - origin.x, y - origin.y));
         // 所在屏幕换算到窗口逻辑坐标，供通知详情等浮层避开屏幕边缘。
         #[cfg(windows)]
@@ -467,11 +526,20 @@ impl Shell {
             let b=daozai::display_layout::placement_bounds(d,self.app.settings.avoid_top_bar);
             egui::Rect::from_min_max(Pos2::new(b.left as f32/ppp-origin.x,b.top as f32/ppp-origin.y),Pos2::new(b.right as f32/ppp-origin.x,b.bottom as f32/ppp-origin.y))
         });
-        #[cfg(not(windows))]
+        // macOS 与 Windows 同一口径：屏幕范围用逻辑点，原点减去窗口原点得到窗口内坐标。
+        #[cfg(target_os = "macos")]
+        let screen=daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|{
+            let b=daozai::display_layout::placement_bounds(d,self.app.settings.avoid_top_bar);
+            egui::Rect::from_min_max(Pos2::new(b.left as f32-origin.x,b.top as f32-origin.y),Pos2::new(b.right as f32-origin.x,b.bottom as f32-origin.y))
+        });
+        #[cfg(not(any(windows, target_os = "macos")))]
         let screen=None;
         #[cfg(windows)]
         let (backdrop,glass_blur)=(self.backdrop.as_ref().and_then(|b|b.color()),self.native.as_ref().is_some_and(|w|w.blur_active()));
-        #[cfg(not(windows))]
+        // macOS 没有系统级窗口模糊：毛玻璃按采样到的背景色做纯色着色，`glass_blur` 恒为 false。
+        #[cfg(target_os = "macos")]
+        let (backdrop,glass_blur)=(self.backdrop.as_ref().and_then(|b|b.color()),false);
+        #[cfg(not(any(windows, target_os = "macos")))]
         let (backdrop,glass_blur)=(None,false);
         Env {
             t: self.t0.elapsed().as_secs_f64(),
@@ -480,7 +548,10 @@ impl Shell {
             date,
             battery: self.sys.0,
             charging: self.sys.1,
-            network: Some(self.system_state.network),
+            network: {
+                #[cfg(windows)] {Some(self.system_state.network)}
+                #[cfg(not(windows))] {None}
+            },
             cursor,
             idle_seconds: {
                 #[cfg(windows)] {Some(daozai::system::idle_seconds())}
@@ -495,7 +566,10 @@ impl Shell {
                 #[cfg(not(windows))] {None}
             },
             media: self.media.lock().map(|m| m.clone()).unwrap_or_default(),
-            volume: self.system_state.volume,
+            volume: {
+                #[cfg(windows)] {self.system_state.volume}
+                #[cfg(not(windows))] {None}
+            },
             bt: self.bt.clone(),
             bt_ready: self.bt_ready,
             screen,
@@ -505,10 +579,7 @@ impl Shell {
                 #[cfg(windows)] {self.native.as_ref().is_some_and(|w|w.opaque_surface())}
                 #[cfg(not(windows))] {false}
             },
-            monitor: {
-                #[cfg(windows)] {self.monitor_state}
-                #[cfg(not(windows))] {None}
-            },
+            monitor: self.monitor_state,
             nos: self.app.nos_agenda.clone(),
         }
     }
@@ -541,7 +612,7 @@ impl eframe::App for Shell {
         if self.media_fast_until.is_some_and(|until|Instant::now()>=until){self.media_fast_until=None;}
         self.media_enabled.set_interval(if self.media_fast_until.is_some(){smtc::POLL_FAST}else{self.app.media_poll_interval()});
         // 设置里改了岛体大小：下一帧起主窗口按新倍率栅格化，定位逻辑随像素比变化同步调整画布。
-        #[cfg(windows)] eframe::set_root_viewport_scale(self.app.settings.island_scale());
+        #[cfg(any(windows, target_os = "macos"))] eframe::set_root_viewport_scale(self.app.settings.island_scale());
         #[cfg(windows)]
         {
             // 用帧间隔限制刷新，绕过部分 Intel 驱动在垂直同步中的忙等待。
@@ -551,6 +622,8 @@ impl eframe::App for Shell {
         }
         #[cfg(windows)]
         self.poll_tray();
+        #[cfg(target_os = "macos")]
+        self.poll_menubar(ctx);
         #[cfg(windows)]
         let foreground_changed=daozai::native::take_foreground_change();
         #[cfg(windows)]
@@ -562,7 +635,7 @@ impl eframe::App for Shell {
         let offset=self.app.placement_offset();
         // 拖动时位置不取整，按万分之一比例比较，窗口逐帧平滑跟随。
         #[cfg(windows)]
-        let placement_key=(self.app.settings.display_id.clone(),(offset*10000.0).round() as i32,self.app.settings.dock,self.app.settings.avoid_top_bar);
+        let placement_key=(self.app.settings.display_id.clone(),(offset*10000.0).round() as i32,self.app.settings.dock,self.app.settings.avoid_top_bar,(self.app.settings.island_scale()*1000.0).round() as i32);
         #[cfg(windows)]
         if !self.placed || self.placement_scale!=ctx.pixels_per_point() || self.placement_key!=placement_key || self.placement_at.ready(Duration::from_secs(1)) {
             // 只有位置变化时沿用已知屏幕，避免拖动中每帧枚举显示器。
@@ -584,7 +657,70 @@ impl eframe::App for Shell {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            let offset=self.app.placement_offset();
+            // 岛体大小（80%–140%）与 Windows 一致：界面按倍率栅格化，窗口画布同步放大。
+            let island_scale=self.app.settings.island_scale();
+            let placement_key=(self.app.settings.display_id.clone(),(offset*10000.0).round() as i32,self.app.settings.dock,self.app.settings.avoid_top_bar,(island_scale*1000.0).round() as i32);
+            if !self.placed || self.placement_scale!=ctx.pixels_per_point() || self.placement_key!=placement_key || self.placement_at.ready(Duration::from_secs(1)) {
+                self.placement_at=PollClock::now();
+                self.app.displays=daozai::display_layout::connected();
+                // 显示器 bounds 是逻辑点，窗口命令也按逻辑点解释；两者口径一致，不能再乘像素比。
+                let ppp=ctx.pixels_per_point().max(0.5);
+                self.placement_scale=ppp;
+                self.placement_key=placement_key;
+                if let Some(display)=daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id) {
+                    let bounds=daozai::display_layout::placement_bounds(display,self.app.settings.avoid_top_bar);
+                    let mut origin=if self.app.settings.dock.is_side() {
+                        daozai::display_layout::side_origin(bounds,self.app.settings.dock,(daozai::side_dock::SIDE_W,daozai::side_dock::SIDE_H),daozai::side_dock::SIDE_HALF_EXTENT,island_scale,offset)
+                    } else {
+                        daozai::display_layout::island_origin_offset(bounds,app::WIN_W,island_scale,offset)
+                    };
+                    // 胶囊在画布内自带 PILL_GAP 的悬浮间距；macOS 菜单栏已经占住屏幕顶边，
+                    // 把窗口整体上移这段距离，胶囊视觉顶边贴住菜单栏下沿，不再留空隙。
+                    if !self.app.settings.dock.is_side() && self.app.settings.island_shape==daozai::model::IslandShape::Pill {
+                        if let Some((_,y))=&mut origin {
+                            *y-=(app::PILL_GAP*island_scale).round() as i32;
+                        }
+                    }
+                    if let Some((x,y))=origin {
+                        let (w,h)=if self.app.settings.dock.is_side() {(daozai::side_dock::SIDE_W,daozai::side_dock::SIDE_H)} else {(app::CANVAS_W,app::WIN_H)};
+                        let desired=(x as f32,y as f32,w*island_scale,h*island_scale);
+                        // 位置只下发一次是不够的：显示器休眠唤醒、分辨率变化或别的窗口管理工具
+                        // 都可能把窗口挪走，而窗口自身不会回到目标位置，岛体就永久停在屏幕别处
+                        // （典型表现是「偶发跑到最下面」）。这里每次轮询都核对真实 frame，
+                        // 偏离目标就重新摆放，用原生 frame 一次算好，避免两条窗口命令互相覆盖。
+                        let actual=self.native.as_ref().and_then(|w|w.frame());
+                        let placed_ok=actual.is_some_and(|(ax,ay,aw,ah)|
+                            (ax-desired.0).abs()<1.0 && (ay-desired.1).abs()<1.0
+                            && (aw-desired.2).abs()<1.0 && (ah-desired.3).abs()<1.0);
+                        if placed_ok {
+                            self.placement_retry=(None, 0);
+                        } else if self.placement_retry_due(Duration::from_secs(1)) {
+                            // 只下发一次是不够的：显示器休眠唤醒、分辨率切换或窗口管理器都可能
+                            // 把窗口挪走，之后没有任何东西会把岛体送回顶部，表现为「偶发跑到最下面」。
+                            // 每轮核对真实 frame，偏离就重新下发；两条命令由 eframe 在帧末统一执行，
+                            // 不能在这里直接改 NSWindow（会在 update 中重入事件循环而卡死）。
+                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(desired.2,desired.3)));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(desired.0,desired.1)));
+                            let tries=self.placement_retry.1.saturating_add(1);
+                            self.placement_retry=(Some(std::time::Instant::now()),tries);
+                        }
+                        self.win_x=x as f32;
+                        let first=!self.placed;
+                        self.placed=true;
+                        if first {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        }
+                    }
+                }
+                if !self.placed && self.t0.elapsed()>=Duration::from_secs(2) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                }
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         if !self.placed {
             if let Some(mon)=ctx.input(|i|i.viewport().monitor_size) {
                 self.placed=true;self.win_x=((mon.x-app::WIN_W)/2.0).round();
@@ -614,69 +750,6 @@ impl eframe::App for Shell {
                 self.system_state=new;
                 self.system_ready=true;
                 self.fullscreen=observation.fullscreen;
-            }
-            if let Some(service)=&self.monitor {
-                while let Some(snapshot)=service.try_recv(){
-                    // 仪表盘六列概览与折线共用一个时间轴，按快照到达顺序入库。
-                    self.app.monitor_trend.push(daozai::monitor::TrendSample{
-                        at: chrono::Local::now().timestamp(),
-                        cpu: snapshot.cpu_percent.unwrap_or(0.0),
-                        mem: snapshot.mem_percent().unwrap_or(0.0),
-                        gpu: snapshot.gpu_percent.unwrap_or(0.0),
-                        disk: snapshot.disk_percent.unwrap_or(0.0),
-                        down: snapshot.down_bps as f32,
-                        up: snapshot.up_bps as f32,
-                    });
-                    self.monitor_state=Some(snapshot);
-                    self.app.monitor_last=Some(snapshot);
-                }
-                // P4：阈值告警交给系统托盘气泡，声音跟随全局「提醒声音」开关。
-                while let Some(text)=service.try_alert() {
-                    if let Some(tray)=&self.tray{tray.notify("岛仔 · 系统监控",&text,self.app.settings.sound);}
-                }
-            }
-            // 课表：消费后台拉取结果。成功时更新快照；失败时保留上一次成功的课表，
-            // 只把错误记下来供设置页显示（离线也能看到今天的课）。
-            if let Some(service)=&self.nos {
-                if service.take_webdav_signal() {
-                    self.app.reload_webdav_config();
-                }
-                if let Some(result)=service.try_recv() {
-                    match result {
-                        Ok(agenda)=>{self.app.set_nos_agenda(agenda);self.app.nos_error=None;}
-                        Err(message)=>{self.app.nos_error=Some(message);}
-                    }
-                }
-                if let Some(result)=service.try_recv_life() {
-                    match result {
-                        Ok(life)=>{self.app.set_nos_life(life);}
-                        // 课表照常显示，只在生活分栏里给出「数据未更新」提示。
-                        Err(message)=>{self.app.nos_life_error=Some(message);}
-                    }
-                }
-            }
-            // 「测试连接」的结果回到主线程再提示（跨线程不能直接改 App）。
-            if let Some(rx)=&self.nos_test_rx {
-                if let Ok(message)=rx.try_recv() {
-                    self.app.say(message);
-                    self.nos_test_rx=None;
-                }
-            }
-            if let Some(rx)=&self.nos_life_write_rx {
-                if let Ok(result)=rx.try_recv() {
-                    self.nos_life_write_rx=None;
-                    match result {
-                        Ok(message)=>{
-                            self.app.say(message);
-                            self.app.life_edit_error=None;
-                            self.nos=None; // 下一帧重建服务，立即重拉生活快照
-                        }
-                        Err(message)=>{
-                            self.app.life_edit_error=Some(message.clone());
-                            self.app.say(format!("保存失败：{message}"));
-                        }
-                    }
-                }
             }
             self.hidden=daozai::display_layout::hide_for_fullscreen(self.app.settings.hide_fullscreen,self.fullscreen,daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|d.bounds));
             // 毛玻璃：在岛体左右两侧和画布底边（都在窗口区域之外）取样，估计岛背后的明暗。
@@ -765,6 +838,87 @@ impl eframe::App for Shell {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        {
+            // 全屏应用覆盖岛体时收起（与 Windows 同一口径）。
+            self.hidden=daozai::display_layout::hide_for_fullscreen(self.app.settings.hide_fullscreen,None,daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|d.bounds));
+            // 毛玻璃：在岛体左右两侧和画布底边取样，估计岛背后的明暗。
+            if self.app.settings.skin.is_glass() && !self.hidden {
+                let sampler=self.backdrop.get_or_insert_with(daozai::native_mac::Backdrop::start);
+                // 采样点是屏幕逻辑点（左上原点），与窗口原点同一坐标系。
+                if let Some(origin)=self.native.as_ref().and_then(|w|w.logical_origin()) {
+                    sampler.set_points(self.app.backdrop_points().iter().map(|&(x,y)|((origin.x+x) as f64,(origin.y+y) as f64)).collect());
+                }
+            } else {
+                self.backdrop=None;
+            }
+        }
+        // ---- 系统监控 / 课表 / 生活快照：与平台无关，两个平台都要消费 ----
+        if let Some(service)=&self.monitor {
+            while let Some(snapshot)=service.try_recv(){
+                // 仪表盘六列概览与折线共用一个时间轴，按快照到达顺序入库。
+                self.app.monitor_trend.push(daozai::monitor::TrendSample{
+                    at: chrono::Local::now().timestamp(),
+                    cpu: snapshot.cpu_percent.unwrap_or(0.0),
+                    mem: snapshot.mem_percent().unwrap_or(0.0),
+                    gpu: snapshot.gpu_percent.unwrap_or(0.0),
+                    disk: snapshot.disk_percent.unwrap_or(0.0),
+                    down: snapshot.down_bps as f32,
+                    up: snapshot.up_bps as f32,
+                });
+                self.monitor_state=Some(snapshot);
+                self.app.monitor_last=Some(snapshot);
+            }
+            // 阈值告警：Windows 走托盘气泡，macOS 走系统通知，声音跟随全局「提醒声音」开关。
+            while let Some(text)=service.try_alert() {
+                #[cfg(windows)] if let Some(tray)=&self.tray{tray.notify("岛仔 · 系统监控",&text,self.app.settings.sound);}
+                #[cfg(target_os = "macos")] {let _=daozai::native_mac::notify("岛仔 · 系统监控",&text,self.app.settings.sound);}
+            }
+        }
+        // 课表：消费后台拉取结果。成功时更新快照；失败时保留上一次成功的课表，
+        // 只把错误记下来供设置页显示（离线也能看到今天的课）。
+        if let Some(service)=&self.nos {
+            if service.take_webdav_signal() {
+                self.app.reload_webdav_config();
+            }
+            if let Some(result)=service.try_recv() {
+                match result {
+                    Ok(agenda)=>{self.app.set_nos_agenda(agenda);self.app.nos_error=None;}
+                    Err(message)=>{self.app.nos_error=Some(message);}
+                }
+            }
+            if let Some(result)=service.try_recv_life() {
+                match result {
+                    Ok(life)=>{self.app.set_nos_life(life);}
+                    // 课表照常显示，只在生活分栏里给出「数据未更新」提示。
+                    Err(message)=>{self.app.nos_life_error=Some(message);}
+                }
+            }
+        }
+        // 「测试连接」的结果回到主线程再提示（跨线程不能直接改 App）。
+        if let Some(rx)=&self.nos_test_rx {
+            if let Ok(message)=rx.try_recv() {
+                self.app.say(message);
+                self.nos_test_rx=None;
+            }
+        }
+        if let Some(rx)=&self.nos_life_write_rx {
+            if let Ok(result)=rx.try_recv() {
+                self.nos_life_write_rx=None;
+                match result {
+                    Ok(message)=>{
+                        self.app.say(message);
+                        self.app.life_edit_error=None;
+                        self.nos=None; // 下一帧重建服务，立即重拉生活快照
+                    }
+                    Err(message)=>{
+                        self.app.life_edit_error=Some(message.clone());
+                        self.app.say(format!("保存失败：{message}"));
+                    }
+                }
+            }
+        }
+
         // 多机同步：后台线程只推快照，界面与服务层都只读 `app.sync`。
         if let Some(service)=&self.sync {
             while let Some(snapshot)=service.try_recv() {
@@ -945,6 +1099,26 @@ impl eframe::App for Shell {
             let hit=if self.hidden {(0.0,0.0,0.0,0.0)} else {r(out.hit)};
             native.update(region, hit, if self.hidden{None}else{out.notice_hit.map(r)},if self.hidden{None}else{out.file_drop_zone.map(r)},if self.hidden{None}else{out.glass.as_deref()},ctx.pixels_per_point(), out.editing, !self.hidden && out.expanded);
         }
+        #[cfg(target_os = "macos")]
+        {
+            // 透明画布比岛体大一圈：只在命中区接收鼠标，其余区域让点击直达下层应用。
+            let inside = env.cursor.is_some_and(|p| {
+                out.hit.contains(p)
+                    || out.notice_hit.is_some_and(|r| r.contains(p))
+                    || out.file_drop_zone.is_some_and(|r| r.contains(p))
+                    // 展开后整块岛体（含阴影外沿）都算命中；否则输入框边缘可能被当成穿透区。
+                    || (out.expanded && out.region.contains(p))
+            });
+            if let Some(native)=&mut self.native {
+                native.set_passthrough(!inside);
+                // LSUIElement 应用点击后不一定自动成为键盘窗口；点击岛体时显式激活，
+                // 保证随后点进输入框能直接打字。
+                if inside && ctx.input(|i| i.pointer.any_pressed()) {
+                    native.activate();
+                }
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(!inside));
+        }
         for cmd in out.cmds {
             match cmd {
                 Cmd::Media(t) => {
@@ -1051,18 +1225,35 @@ impl eframe::App for Shell {
                         },
                         Err(e)=>self.app.say(format!("无法选择文件：{}",e.code())),
                     }
+                    #[cfg(target_os = "macos")] match daozai::native_mac::pick_files_for("选择要导入的日历文件（.ics）",true){
+                        Ok(files)=>if !files.is_empty(){
+                            let read:Vec<(String,String)>=files.iter().map(|path|{
+                                let name=path.file_name().map(|n|n.to_string_lossy().to_string()).unwrap_or_default();
+                                let text=std::fs::read(path).ok().filter(|raw|raw.len()<=20*1024*1024).map(|raw|String::from_utf8_lossy(&raw).into_owned()).unwrap_or_default();
+                                (name,text)
+                            }).collect();
+                            let note=self.app.import_ics(&read);self.app.say(note);
+                        },
+                        Err(e)=>self.app.say(e),
+                    }
                 },
                 Cmd::AddFiles=>{
                     #[cfg(windows)] match daozai::system::pick_files(){Ok(files)=>if !files.is_empty(){self.app.on_drop(files);self.app.show_page(3);},Err(e)=>self.app.say(format!("无法选择文件：{}",e.code()))}
+                    #[cfg(target_os = "macos")] match daozai::native_mac::pick_files(true){Ok(files)=>if !files.is_empty(){self.app.on_drop(files);self.app.show_page(3);},Err(e)=>self.app.say(e)}
                 },
                 Cmd::DragFile(p)=>{
                     #[cfg(windows)] if let Err(e)=daozai::system::drag_file(&p){self.app.say(format!("无法拖出文件：{}",e.code()));}
+                    #[cfg(target_os = "macos")] if let Err(e)=daozai::native_mac::drag_file(&p){self.app.say(e);}
                     ctx.input_mut(|i| i.pointer=Default::default());
                 },
                 Cmd::DisconnectNotifications=>{#[cfg(windows)]{self.incoming=None;self.app.settings.read_notifications=false;self.app.settings.save();self.app.listener_status="已断开，不再读取 Windows 通知".into();}},
-                Cmd::Reveal(p)=>{let _=daozai::child_process::spawn(std::process::Command::new("explorer.exe").arg(format!("/select,{}",p.display())));},
+                Cmd::Reveal(p)=>{
+                    #[cfg(windows)] {let _=daozai::child_process::spawn(std::process::Command::new("explorer.exe").arg(format!("/select,{}",p.display())));}
+                    #[cfg(target_os = "macos")] if let Err(error)=daozai::native_mac::reveal(&p) {self.app.say(error);}
+                },
                 Cmd::QuotaChooseFile=>{
                     #[cfg(windows)] match daozai::system::pick_files_for("选择 AI 账号的登录 JSON 文件",false){Ok(files)=>if let Some(path)=files.into_iter().next(){self.app.quota_set_source(path);},Err(_)=>self.app.say("无法选择登录文件")}
+                    #[cfg(target_os = "macos")] match daozai::native_mac::pick_files_for("选择 AI 账号的登录 JSON 文件",false){Ok(files)=>if let Some(path)=files.into_iter().next(){self.app.quota_set_source(path);},Err(e)=>self.app.say(e)}
                 },
                 Cmd::QuotaRefresh=>{
                     if self.quota_at.ready(Duration::from_secs(15)) {
@@ -1073,18 +1264,22 @@ impl eframe::App for Shell {
                 Cmd::QuotaConnected=>{self.quota_sig=None;},
                 Cmd::ToggleAutostart=>{
                     #[cfg(windows)] {let want=!self.autostart;match daozai::tray::set_autostart(want){Ok(())=>self.autostart=want,Err(e)=>self.app.say(e)}}
+                    #[cfg(target_os = "macos")] {let want=!self.autostart;match daozai::native_mac::set_autostart(want){Ok(())=>{self.autostart=want;self.app.say(if want{"已设为登录时启动"}else{"已取消登录时启动"});},Err(e)=>self.app.say(e)}}
                 },
                 Cmd::SetVolume(v)=>{
                     #[cfg(windows)] daozai::system::set_volume(v);
+                    #[cfg(target_os = "macos")] daozai::native_mac::set_volume(v);
                     self.volume_quiet=PollClock::now();
                 },
                 Cmd::ToggleMute=>{
                     #[cfg(windows)] daozai::system::toggle_mute();
+                    #[cfg(target_os = "macos")] {daozai::native_mac::toggle_mute();}
                     self.volume_quiet=PollClock::now();
                 },
                 Cmd::Copy(text)=>{ctx.copy_text(text);self.app.say("已复制");},
                 Cmd::Notify(title,body)=>{
                     #[cfg(windows)] if let Some(tray)=&self.tray{tray.notify(&title,&body,self.app.settings.sound);}
+                    #[cfg(target_os = "macos")] {let _=daozai::native_mac::notify(&title,&body,self.app.settings.sound);}
                 },
                 cmd @ (Cmd::RequestNotifications|Cmd::RequestQqNotifications)=>{
                     #[cfg(windows)] {self.app.settings.qq_only=matches!(cmd,Cmd::RequestQqNotifications);self.app.settings.read_notifications=true;self.app.settings.save();self.incoming=None;match daozai::system::connect_with_settings(ctx.clone(),&self.app.settings){Ok(rx)=>{self.incoming=Some(rx);self.app.listener_status="正在请求 Windows 通知权限…".into();},Err(e)=>self.app.listener_status=format!("Windows 未允许读取通知：{}。需要相应的系统权限或应用身份。",e.code())}}
@@ -1113,10 +1308,8 @@ impl eframe::App for Shell {
                 Cmd::Focus => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
                 Cmd::MonitorReconfigure => {
                     // 配置已由设置页写盘；这里只让旧服务退出，下一帧 reconcile_modules 用新配置重建。
-                    #[cfg(windows)] {
-                        self.monitor=None;
-                        self.monitor_state=None;
-                    }
+                    self.monitor=None;
+                    self.monitor_state=None;
                 },
                 Cmd::NosReconfigure => {
                     // 配置已由设置页写盘；这里只让旧服务退出，下一帧 reconcile_modules 用新配置重建。
@@ -1239,8 +1432,8 @@ impl eframe::App for Shell {
         }
 
 
-        #[cfg(windows)] let autostart = self.autostart;
-        #[cfg(not(windows))] let autostart = false;
+        #[cfg(any(windows, target_os = "macos"))] let autostart = self.autostart;
+        #[cfg(not(any(windows, target_os = "macos")))] let autostart = false;
         self.app.settings_ui(ctx, autostart);
         self.app.monitor_window(ctx, &env);
         self.app.remote_monitor_window(ctx);
@@ -1354,7 +1547,16 @@ fn local_now() -> (String, String, String) {
     )
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn local_now() -> (String, String, String) {
+    use chrono::Datelike;
+    let now = chrono::Local::now();
+    let wd = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    (now.format("%H:%M:%S").to_string(), now.format("%Y-%m-%d").to_string(),
+     format!("{}月{}日 {}", now.month(), now.day(), wd[now.weekday().num_days_from_sunday() as usize]))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn local_now() -> (String, String, String) {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
@@ -1373,7 +1575,21 @@ fn read_power() -> (Option<u8>, bool) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn read_power() -> (Option<u8>, bool) {
+    use std::process::Command;
+    let Ok(output) = Command::new("pmset").args(["-g", "batt"]).output() else { return (None, true) };
+    let text = String::from_utf8_lossy(&output.stdout);
+    // 台式机没有电池行：保持 None，界面才不会显示成 0%。
+    let percent = text.split_whitespace()
+        .find_map(|word| word.strip_suffix('%'))
+        .and_then(|value| value.parse::<u32>().ok())
+        .map(|value| value.min(100) as u8);
+    let charging = text.contains("charging") || text.contains("fully charged") || text.contains("AC Power");
+    (percent, charging)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read_power() -> (Option<u8>, bool) {
     (None, true)
 }
@@ -1387,7 +1603,17 @@ fn cursor_logical(ppp: f32) -> Option<(f32, f32)> {
     Some((p.x as f32 / ppp, p.y as f32 / ppp))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn cursor_logical(_ppp: f32) -> Option<(f32, f32)> {
+    use core_graphics::event::CGEvent;
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+    let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState).ok()?;
+    let event = CGEvent::new(source).ok()?;
+    let point = event.location();
+    Some((point.x as f32, point.y as f32))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn cursor_logical(_ppp: f32) -> Option<(f32, f32)> {
     None
 }
@@ -1419,7 +1645,10 @@ fn open_path_result(p:&std::path::Path,result:windows::core::Result<()>,choose:i
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn open_path(p: &std::path::Path)->Result<(),String> {daozai::native_mac::open_path(p)}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn open_path(_p: &std::path::Path)->Result<(),String> {Ok(())}
 
 #[cfg(all(test,windows))]
