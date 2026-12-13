@@ -1,5 +1,13 @@
 # 更新记录
 
+## v0.9.4
+
+- 修复 macOS 上 AI 额度几乎不可用：添加 API Key 账号（中转站 / MiniMax / GLM / DeepSeek / OpenCode Go）的凭据读写原来只在 Windows 编译，在 Mac 上直接返回「当前系统不支持」，账号根本加不进去。现在两平台统一走系统凭据库（Windows 凭据管理器 / macOS 钥匙串），并接入进程内缓存避免反复弹授权框。
+- 修复 macOS 上第三方登录文件一个都找不到：Codex、Kimi、Kiro、ZCode、Grok Bot、WorkBuddy、Claude 桌面版的路径只认 `USERPROFILE` / `APPDATA` / `LOCALAPPDATA`，而 macOS 只有 `HOME`。现在统一按平台解析用户目录，`~/Library/Application Support` 下的客户端登录也能被「识别本机账号」发现。
+- Grok Bot 的浏览器连接在 macOS 上可用了：登录会话改存系统凭据库（本机文件解密仍限 Windows，界面会提示改用浏览器连接）。
+- Gemini 的 Chrome 原生连接与登录会话保存支持 macOS；豆包仍只支持 Cookie 连接，但登录态现在能正常保存。
+- Claude Code 的自动采集依赖 PowerShell 状态栏脚本，macOS 上会明确提示改用「连接桌面版」，不再写坏 Claude 配置。
+
 ## v0.9.3
 
 - 系统监控的电源行按机器类型简化：插着交流电且没有电池的台式机（Mac mini / Mac Studio）只显示「交流供电」，不再把电量、余量、充放功率、输入功率排成一串 `--`；笔记本与使用电池时仍显示完整六段。

@@ -25,6 +25,55 @@ pub fn config_dir() -> PathBuf {
     platform_config_root().join("Daozai")
 }
 
+/// 本机用户主目录。Windows 上没有 `HOME`，只有 `USERPROFILE`；
+/// macOS / Linux 反过来。两个都缺时退回当前目录，调用方按「文件不存在」降级。
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// 各平台放「漫游级」应用数据的根目录。
+///
+/// Windows 是 `%APPDATA%`，macOS 是 `~/Library/Application Support`。
+/// 第三方客户端的登录文件都落在这里（例如 `CodeBuddyExtension/…`），
+/// 读取时按同一个根拼接子路径即可跨平台复用。
+pub fn roaming_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home_dir().join("Library/Application Support")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join("AppData/Roaming"))
+    }
+}
+
+/// 各平台放「本机级」应用数据的根目录。
+/// Windows 是 `%LOCALAPPDATA%`，macOS 同样落在 Application Support。
+pub fn local_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home_dir().join("Library/Application Support")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(roaming_dir)
+    }
+}
+
+/// 当前登录用户名；用于给凭据生成稳定的回退标识。
+pub fn user_name() -> String {
+    std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_default()
+}
+
 /// 配置根目录：Windows 用 APPDATA，macOS 用 Application Support，其余按 XDG。
 fn platform_config_root() -> PathBuf {
     #[cfg(target_os = "macos")]
@@ -1033,6 +1082,25 @@ pub fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_dirs_resolve_without_windows_env_vars() {
+        // 这三个助手是所有第三方登录文件定位的入口：Windows 只有 USERPROFILE/APPDATA，
+        // macOS 只有 HOME。无论哪个平台，都必须给出绝对路径而不是空串。
+        for dir in [home_dir(), roaming_dir(), local_dir()] {
+            assert!(dir.is_absolute(), "应解析为绝对路径：{dir:?}");
+        }
+        // 漫游与本机两个根目录在 macOS 上是同一个（都是 Application Support），
+        // 在 Windows 上则是两个不同目录；这里只要求两者都落在主目录之下。
+        assert!(roaming_dir().starts_with(home_dir()), "漫游目录应在主目录下");
+        assert!(local_dir().starts_with(home_dir()), "本机目录应在主目录下");
+    }
+
+    #[test]
+    fn user_name_falls_back_to_empty_instead_of_panicking() {
+        // 取不到用户名时返回空串即可，调用方会把它当成「无回退标识」。
+        let _ = user_name();
+    }
 
     #[test]
     fn island_appearance_values_are_normalized() {

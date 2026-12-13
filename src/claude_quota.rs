@@ -1,7 +1,10 @@
 //! 只读 Claude 本地用量；不解密登录令牌，不请求远程接口。
 use super::{Account,Snapshot,Window};
 use ring::digest;
-use serde_json::{json,Value};
+// `json!` 只在 Windows 的 statusLine 采集脚本里用到，其余平台不导入手工构造的宏，避免未使用告警。
+#[cfg(windows)]
+use serde_json::json;
+use serde_json::Value;
 use std::{fs,path::{Path,PathBuf}};
 
 #[path="claude_usage_cache.rs"]
@@ -112,9 +115,20 @@ pub(super) fn fetch(account:&Account)->Result<Snapshot,String>{
     snapshot.windows.sort_by_key(|w|w.seconds);Ok(snapshot)
 }
 pub(super) fn code_path()->PathBuf{
-    std::env::var_os("CLAUDE_CONFIG_DIR").filter(|s|!s.is_empty()).map(PathBuf::from).unwrap_or_else(||std::env::var_os("USERPROFILE").or_else(||std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default().join(".claude")).join(CODE_USAGE)
+    // 主目录统一走 model::home_dir：Windows 是 USERPROFILE，macOS 是 HOME。
+    std::env::var_os("CLAUDE_CONFIG_DIR").filter(|s|!s.is_empty()).map(PathBuf::from)
+        .unwrap_or_else(|| crate::model::home_dir().join(".claude")).join(CODE_USAGE)
 }
 pub(super) fn install_code_collector(path:&Path)->Result<(),String>{
+    // 采集靠 Claude Code 的 statusLine 钩子，钩子命令是 PowerShell 脚本；
+    // Windows 之外既没有 powershell.exe，也没有等价的自动采集方式，直接说清楚。
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        return Err("自动采集仅在 Windows 上可用；macOS 请改用「连接桌面版」或选择已有的用量 JSON".into());
+    }
+    #[cfg(windows)]
+    {
     code_identity(path)?;let dir=path.parent().ok_or("未找到 Claude Code 目录")?;let settings_path=dir.join("settings.json");
     let mut settings=if settings_path.is_file(){read_json(&settings_path)?}else{json!({})};
     if !settings.is_object(){return Err("Claude Code 的 settings.json 顶层必须是 JSON 对象，请修正后重试".into());}
@@ -128,11 +142,13 @@ pub(super) fn install_code_collector(path:&Path)->Result<(),String>{
     if !needs_status_line{return Ok(());}
     settings["statusLine"]=json!({"type":"command","command":command});
     crate::model::atomic_write(&settings_path,&serde_json::to_vec_pretty(&settings).map_err(|_|"无法保存 Claude Code 设置")?).map_err(|_|"无法更新 Claude Code 状态栏配置".into())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[test]
     #[ignore="按需验证已打开的 Claude 桌面版本地记录，不发送网络请求"]
     fn local_claude_desktop_probe(){
@@ -258,6 +274,9 @@ mod tests {
         let mut expired=data.clone();expired["rate_limits"]["five_hour"]["resets_at"]=json!(now-1);fs::write(&path,expired.to_string()).unwrap();assert_eq!(fetch(&account).unwrap().windows.len(),1);
         fs::write(dir.join(".claude.json"),json!({"oauthAccount":{"accountUuid":"other-user","organizationUuid":"code-org"}}).to_string()).unwrap();assert!(fetch(&account).is_err());let _=fs::remove_dir_all(dir);
     }
+    // 采集器安装写的是 PowerShell 状态栏脚本，macOS 上没有等价机制（安装会直接拒绝），
+    // 这条用例自然只在 Windows 有意义。
+    #[cfg(windows)]
     #[test]
     fn local_collector_install_preserves_other_settings_and_existing_status_lines(){
         let dir=dir();let path=code_fixture(&dir);let settings_path=dir.join("settings.json");fs::write(&settings_path,json!({"permissions":{"allow":["Read"]},"hooks":{"Stop":[]}}).to_string()).unwrap();

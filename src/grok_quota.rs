@@ -22,7 +22,11 @@ pub fn parse(v:&Value)->Result<Snapshot,String>{
     Ok(Snapshot{kiro:None,relay:None,credits:None,wallet:None,plan,at:chrono::Utc::now().timestamp(),windows:vec![Window{label:if v["isUnified"].as_bool()==Some(true){"共享周额度"}else{"本周"}.into(),seconds,remaining:(100.0-used) as f32,reset,amount:None}],extra:vec![]})
 }
 
-pub fn native_path()->Option<PathBuf>{std::env::var_os("APPDATA").map(|p|PathBuf::from(p).join("Grok Bot/sand-secrets.json")).filter(|p|p.is_file())}
+pub fn native_path()->Option<PathBuf>{
+    // 客户端把登录文件放在漫游级应用数据目录：Windows 是 %APPDATA%，macOS 是 Application Support。
+    crate::model::roaming_dir().join("Grok Bot/sand-secrets.json").is_file()
+        .then(|| crate::model::roaming_dir().join("Grok Bot/sand-secrets.json"))
+}
 
 pub struct Profile {pub slot:String,pub label:String}
 fn accounts(raw:&[u8])->Result<(Option<String>,serde_json::Map<String,Value>),String>{
@@ -79,30 +83,43 @@ fn native_session(account:&Account)->Result<Session,String>{
     if slot_of(&token)?!=slot{return Err("Grok Bot 账号已变化，请重新识别账号".into());}
     Ok(Session{token,refresh:None})
 }
-#[cfg(windows)]
+/// 系统凭据库：Windows 凭据管理器与 macOS 钥匙串。
+#[cfg(any(windows, target_os = "macos"))]
 fn credential(slot:&str)->Result<keyring::Entry,String>{
     if slot.len()!=64 || !slot.bytes().all(|b|b.is_ascii_hexdigit()){return Err(LOGIN_ERROR.into());}
-    keyring::Entry::new("Daozai.GrokBot",slot).map_err(|_|"无法打开 Windows 凭据管理器".into())
+    #[cfg(target_os = "macos")] const STORE:&str="钥匙串";
+    #[cfg(windows)] const STORE:&str="Windows 凭据管理器";
+    keyring::Entry::new("Daozai.GrokBot",slot).map_err(|_|format!("无法打开{STORE}"))
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn save_session(slot:&str,value:&Session)->Result<(),String>{
     if slot_of(&value.token)?!=slot{return Err("登录账号不一致，请重新连接".into());}
-    credential(slot)?.set_password(&json!({"accessToken":value.token,"refreshToken":value.refresh}).to_string()).map_err(|_|"无法安全保存登录，请检查 Windows 凭据管理器".into())
+    let raw=json!({"accessToken":value.token,"refreshToken":value.refresh}).to_string();
+    credential(slot)?.set_password(&raw).map_err(|_|"无法安全保存登录，请检查系统凭据库".to_string())?;
+    crate::secret_cache::remember("Daozai.GrokBot",slot,&raw);
+    Ok(())
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn save_session(_slot:&str,_value:&Session)->Result<(),String>{Err("当前系统暂不支持安全保存 Grok Bot 登录".into())}
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn stored_session(slot:&str)->Result<Session,String>{
-    let raw=credential(slot)?.get_password().map_err(|_|LOGIN_ERROR)?;
+    let raw=crate::secret_cache::get("Daozai.GrokBot",slot,||{
+        credential(slot)?.get_password().map_err(|_|LOGIN_ERROR.to_string())
+    }).map_err(|_|LOGIN_ERROR.to_string())?;
     let value:Value=serde_json::from_str(&raw).map_err(|_|LOGIN_ERROR)?;let session=session(&value)?;
     if slot_of(&session.token)?!=slot{return Err(LOGIN_ERROR.into());}Ok(session)
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn stored_session(_slot:&str)->Result<Session,String>{Err(LOGIN_ERROR.into())}
 pub fn forget(account:&Account){
-    #[cfg(windows)]
-    if account.source.as_os_str().is_empty(){if let Some(slot)=&account.slot{if let Ok(entry)=credential(slot){let _=entry.delete_credential();}}}
-    #[cfg(not(windows))] let _=account;
+    #[cfg(any(windows, target_os = "macos"))]
+    if account.source.as_os_str().is_empty(){
+        if let Some(slot)=&account.slot{
+            if let Ok(entry)=credential(slot){let _=entry.delete_credential();}
+            crate::secret_cache::forget("Daozai.GrokBot",slot);
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))] let _=account;
 }
 
 fn read_json(response:ureq::Response)->Result<Value,String>{

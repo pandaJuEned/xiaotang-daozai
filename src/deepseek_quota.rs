@@ -38,20 +38,39 @@ pub fn parse(v:&Value)->Result<Snapshot,String>{
     }
     Ok(Snapshot{wallet:Some(Wallet{available,balances}),at:chrono::Utc::now().timestamp(),..Default::default()})
 }
-#[cfg(windows)]
-fn credential(slot:&str)->Result<keyring::Entry,String>{keyring::Entry::new("Daozai.DeepSeek",slot).map_err(|_|"无法打开 Windows 凭据管理器".into())}
-#[cfg(windows)]
-fn save(slot:&str,key:&str)->Result<(),String>{credential(slot)?.set_password(key).map_err(|_|"无法安全保存 API Key".into())}
-#[cfg(not(windows))]
+/// 系统凭据库：Windows 凭据管理器与 macOS 钥匙串，两平台共用 `keyring`。
+#[cfg(any(windows, target_os = "macos"))]
+fn credential(slot:&str)->Result<keyring::Entry,String>{
+    #[cfg(target_os = "macos")] const STORE:&str="钥匙串";
+    #[cfg(windows)] const STORE:&str="Windows 凭据管理器";
+    keyring::Entry::new("Daozai.DeepSeek",slot).map_err(|_|format!("无法打开{STORE}"))
+}
+#[cfg(any(windows, target_os = "macos"))]
+fn save(slot:&str,key:&str)->Result<(),String>{
+    credential(slot)?.set_password(key).map_err(|_|"无法安全保存 API Key".to_string())?;
+    crate::secret_cache::remember("Daozai.DeepSeek",slot,key);
+    Ok(())
+}
+#[cfg(not(any(windows, target_os = "macos")))]
 fn save(_slot:&str,_key:&str)->Result<(),String>{Err("当前系统不支持安全保存 API Key".into())}
-#[cfg(windows)]
-fn load(slot:&str)->Result<String,String>{credential(slot)?.get_password().map_err(|error|match error {keyring::Error::NoEntry=>"未找到已保存的 DeepSeek API Key，请重新连接".into(),_=>"暂时无法读取 Windows 凭据，请稍后重试".into()})}
-#[cfg(not(windows))]
+#[cfg(any(windows, target_os = "macos"))]
+fn load(slot:&str)->Result<String,String>{
+    crate::secret_cache::get("Daozai.DeepSeek",slot,||{
+        credential(slot)?.get_password().map_err(|error|match error {
+            keyring::Error::NoEntry=>crate::secret_cache::MISSING.to_string(),
+            _=>"暂时无法读取系统凭据，请稍后重试".to_string(),
+        })
+    }).map_err(|error|if error==crate::secret_cache::MISSING{"未找到已保存的 DeepSeek API Key，请重新连接".to_string()}else{error})
+}
+#[cfg(not(any(windows, target_os = "macos")))]
 fn load(_slot:&str)->Result<String,String>{Err("当前系统不支持读取 API Key".into())}
 pub fn forget(account:&Account){
-    #[cfg(windows)]
-    if let Some(slot)=&account.slot{if let Ok(entry)=credential(slot){let _=entry.delete_credential();}}
-    #[cfg(not(windows))] let _=account;
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(slot)=&account.slot{
+        if let Ok(entry)=credential(slot){let _=entry.delete_credential();}
+        crate::secret_cache::forget("Daozai.DeepSeek",slot);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))] let _=account;
 }
 fn response_error(status:u16)->(String,u64){
     match status{

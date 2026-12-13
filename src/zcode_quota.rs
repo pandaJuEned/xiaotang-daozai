@@ -5,15 +5,21 @@ use serde_json::Value;
 use std::{io::Read,path::{Path,PathBuf}};
 
 pub(crate) fn path()->Option<PathBuf>{
-    Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".zcode/v2/credentials.json"))
+    // 凭据目录按用户主目录定位：Windows 是 USERPROFILE，macOS 是 HOME。
+    let home=crate::model::home_dir();
+    let path=home.join(".zcode/v2/credentials.json");
+    if path.is_file(){return Some(path);}
+    // macOS 客户端也可能把配置放在 Application Support 下，两处都探一次。
+    let alt=crate::model::roaming_dir().join("ZCode/credentials.json");
+    alt.is_file().then_some(alt)
 }
 fn value(root:&Value,name:&str)->Result<String,String>{
     let raw=root[name].as_str().ok_or("请先在 ZCode 中登录个人账号")?;
     let Some(encoded)=raw.strip_prefix("enc:v1:") else{return Ok(raw.into());};
     let secret=std::env::var("ZCODE_CREDENTIAL_SECRET").ok().filter(|s|!s.trim().is_empty()).unwrap_or_else(||format!(
-        "zcode-credential-fallback:win32:{}:{}",std::env::var("USERPROFILE").unwrap_or_default(),std::env::var("USERNAME").unwrap_or_default()));
+        "zcode-credential-fallback:win32:{}:{}",crate::model::home_dir().display(),crate::model::user_name()));
     let key=digest::digest(&digest::SHA256,secret.trim().as_bytes());
-    let error="无法读取当前 Windows 用户的 ZCode 登录，请在客户端重新登录";
+    let error="无法读取当前用户的 ZCode 登录，请在客户端重新登录";
     let parts=encoded.split('.').map(|s|URL_SAFE_NO_PAD.decode(s)).collect::<Result<Vec<_>,_>>().map_err(|_|error)?;
     let [iv,tag,cipher]=parts.as_slice() else{return Err(error.into());};
     if tag.len()!=16{return Err(error.into());}

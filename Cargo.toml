@@ -1,6 +1,6 @@
 [package]
 name = "daozai"
-version = "0.9.3"
+version = "0.9.4"
 edition = "2021"
 license = "MIT"
 description = "岛仔：Windows 顶部的桌面伙伴与信息岛"
@@ -71,6 +71,8 @@ dispatch2 = "0.3"
 core-graphics = "0.23"
 # 系统监控：直接调 Mach 内核接口读 CPU tick / 内存页，比每秒 fork `top` 便宜得多。
 libc = "0.2"
+# Gemini 的 Chrome 原生连接走 DevTools 协议，Chrome 在 macOS 上同样支持。
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 
 [target.'cfg(windows)'.dependencies]
 # WebDAV 音乐的内置播放：解码（symphonia）+ WASAPI 输出（cpal）。

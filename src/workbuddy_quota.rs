@@ -126,8 +126,8 @@ fn with_transport_retry<T>(agent:&ureq::Agent,origin:&str,request:impl Fn(&ureq:
 }
 // 只读取客户端当前会话；未知加密格式交给独立官网登录，不改写客户端文件。
 fn local_snapshot(agent:&ureq::Agent,expected:Option<&str>)->Result<(String,Snapshot),String>{
-    let base=std::env::var_os("LOCALAPPDATA").ok_or("未找到本机用户目录")?;
-    let path=std::path::PathBuf::from(base).join("CodeBuddyExtension/Data/Public/auth/workbuddy-desktop-ai.info");
+    // Windows 在 %LOCALAPPDATA%，macOS 在 ~/Library/Application Support；子路径同构。
+    let path=crate::model::local_dir().join("CodeBuddyExtension/Data/Public/auth/workbuddy-desktop-ai.info");
     if path.with_extension("info.logged-out").exists(){return Err("WorkBuddy 客户端已退出登录".into());}
     let raw=std::fs::read(&path).map_err(|_|"未找到 WorkBuddy 客户端登录")?;
     let root:Value=serde_json::from_slice(&raw).map_err(|_|"无法读取 WorkBuddy 客户端登录")?;

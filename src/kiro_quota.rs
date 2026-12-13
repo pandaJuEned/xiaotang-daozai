@@ -4,7 +4,9 @@ use serde_json::{json, Value};
 use std::{io::Read, path::{Path, PathBuf}, sync::mpsc};
 
 pub(crate) fn path()->Option<PathBuf>{
-    Some(PathBuf::from(std::env::var_os("USERPROFILE").or_else(||std::env::var_os("HOME"))?).join(".aws/sso/cache/kiro-auth-token.json"))
+    // 主目录定位：Windows 用 USERPROFILE，macOS 用 HOME。
+    let path=crate::model::home_dir().join(".aws/sso/cache/kiro-auth-token.json");
+    path.is_file().then_some(path)
 }
 
 struct Login { access_token:String, profile_arn:Option<String>, region:String }

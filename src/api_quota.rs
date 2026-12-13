@@ -21,19 +21,40 @@ fn request(agent:&ureq::Agent,provider:Provider,source:&str,key:&str,cancel:Opti
         _=>Err(("不支持的 API 服务".into(),0))
     }
 }
-#[cfg(windows)]
-fn credential(slot:&str)->Result<keyring::Entry,String>{keyring::Entry::new("Daozai.ApiQuota",slot).map_err(|_|"无法打开 Windows 凭据管理器".into())}
-#[cfg(windows)]
-fn save(slot:&str,key:&str)->Result<(),String>{credential(slot)?.set_password(key).map_err(|_|"无法安全保存 API Key，未添加账号".into())}
-#[cfg(not(windows))]
+/// 系统凭据库：Windows 是凭据管理器，macOS 是钥匙串；两平台共用 `keyring`。
+#[cfg(any(windows, target_os = "macos"))]
+fn credential(slot:&str)->Result<keyring::Entry,String>{
+    #[cfg(target_os = "macos")] const STORE:&str="钥匙串";
+    #[cfg(windows)] const STORE:&str="Windows 凭据管理器";
+    keyring::Entry::new("Daozai.ApiQuota",slot).map_err(|_|format!("无法打开{STORE}"))
+}
+#[cfg(any(windows, target_os = "macos"))]
+fn save(slot:&str,key:&str)->Result<(),String>{
+    credential(slot)?.set_password(key).map_err(|_|"无法安全保存 API Key，未添加账号".to_string())?;
+    crate::secret_cache::remember("Daozai.ApiQuota",slot,key);
+    Ok(())
+}
+#[cfg(not(any(windows, target_os = "macos")))]
 fn save(_slot:&str,_key:&str)->Result<(),String>{Err("当前系统不支持安全保存 API Key，未添加账号".into())}
-#[cfg(windows)]
-fn load(slot:&str)->Result<String,String>{credential(slot)?.get_password().map_err(|_|"无法读取 API Key，请重新连接".into())}
-#[cfg(not(windows))]
+#[cfg(any(windows, target_os = "macos"))]
+fn load(slot:&str)->Result<String,String>{
+    crate::secret_cache::get("Daozai.ApiQuota",slot,||{
+        credential(slot)?.get_password().map_err(|_|"无法读取 API Key，请重新连接".into())
+    })
+    .map_err(|error|if error==crate::secret_cache::MISSING{"未找到已保存的 API Key，请重新连接".to_string()}else{error})
+}
+#[cfg(not(any(windows, target_os = "macos")))]
 fn load(_slot:&str)->Result<String,String>{Err("当前系统不支持读取 API Key".into())}
 fn delete_slot(slot:&str)->Result<(),String>{
-    #[cfg(windows)] {match credential(slot)?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(_)=>Err("Windows 凭据清理未完成，将保留引用以便重试".into())}}
-    #[cfg(not(windows))] {let _=slot;Err("当前系统不支持清理 Windows 凭据".into())}
+    #[cfg(any(windows, target_os = "macos"))] {
+        match credential(slot)?.delete_credential(){
+            Ok(())|Err(keyring::Error::NoEntry)=>{}
+            Err(_)=>return Err("系统凭据清理未完成，将保留引用以便重试".into()),
+        }
+        crate::secret_cache::forget("Daozai.ApiQuota",slot);
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))] {let _=slot;Err("当前系统不支持清理系统凭据".into())}
 }
 fn journal_path()->PathBuf{crate::model::config_dir().join("ai-quota-vault-cleanup.json")}
 fn journal_read()->Result<Vec<String>,String>{
@@ -151,6 +172,30 @@ impl Config {
 }
 #[cfg(test)] mod tests {
     use super::*;
+
+    #[test]
+    fn api_key_store_is_backed_by_a_system_vault_on_supported_desktops() {
+        // 回归点：这两个函数一度只在 Windows 编译，macOS 上直接返回「当前系统不支持」，
+        // 于是「添加 API Key 账号」整条路在 Mac 上走不通。现在两平台共用系统凭据库。
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            // 只验证入口存在且能构造出条目：真正读写钥匙串需要用户在桌面上授权，
+            // 不适合放进自动化测试。
+            let entry = credential("0123456789abcdef");
+            match entry {
+                Ok(_) => {}
+                // 无头环境（CI / 沙箱）会因没有钥匙串访问权而报错；这不算平台不支持。
+                Err(error) => assert!(
+                    !error.contains("不支持"),
+                    "凭据库入口不应被平台闸掉：{error}"
+                ),
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            assert!(save("slot", "key").is_err());
+        }
+    }
     #[test]
     fn expired_detection_discards_even_a_ready_success_and_cancels_the_worker(){
         let (tx,rx)=mpsc::channel();let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

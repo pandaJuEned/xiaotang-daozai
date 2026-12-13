@@ -4,7 +4,7 @@ use super::{Account,Snapshot,Window};
 use serde_json::{json,Value};
 use std::{fs,io::Read,path::PathBuf,sync::{mpsc,Arc,atomic::{AtomicBool,Ordering}}};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[path="gemini_browser.rs"]
 mod browser;
 
@@ -84,7 +84,36 @@ pub(super) fn protect(raw:&[u8],encrypt:bool)->Result<Vec<u8>,String>{
         let bytes=std::slice::from_raw_parts(output.pbData,output.cbData as usize).to_vec();let _=LocalFree(HLOCAL(output.pbData.cast()));Ok(bytes)
     }
 }
-#[cfg(not(windows))]
+/// macOS 没有 DPAPI，改用系统钥匙串：把会话整段存进 keyring，文件里只留一个占位标记。
+/// 这样 `save` / `load` 的文件路径与既有语义不变，只是密文换了存放位置。
+#[cfg(target_os = "macos")]
+pub(super) fn protect(raw:&[u8],encrypt:bool)->Result<Vec<u8>,String>{
+    // 会话内容随调用传入，这里用内容哈希当钥匙串条目名，encrypt 与 decrypt 各自算一次。
+    let slot=hex(&digest_hex(raw));
+    let service="Daozai.Gemini";
+    if encrypt{
+        let text=String::from_utf8(raw.to_vec()).map_err(|_|LOGIN_ERROR.to_string())?;
+        keyring::Entry::new(service,&slot).map_err(|_|"无法打开钥匙串".to_string())?
+            .set_password(&text).map_err(|_|"无法安全保存登录会话".to_string())?;
+        crate::secret_cache::remember(service,&slot,&text);
+        Ok(format!("keyring:{slot}").into_bytes())
+    }else{
+        let token=String::from_utf8(raw.to_vec()).map_err(|_|LOGIN_ERROR.to_string())?;
+        let slot=token.trim().strip_prefix("keyring:").ok_or(LOGIN_ERROR)?.to_string();
+        let text=crate::secret_cache::get(service,&slot,||{
+            keyring::Entry::new(service,&slot).map_err(|_|"无法打开钥匙串".to_string())?
+                .get_password().map_err(|_|LOGIN_ERROR.to_string())
+        }).map_err(|_|LOGIN_ERROR.to_string())?;
+        Ok(text.into_bytes())
+    }
+}
+#[cfg(target_os = "macos")]
+fn digest_hex(raw:&[u8])->Vec<u8>{
+    ring::digest::digest(&ring::digest::SHA256,raw).as_ref().to_vec()
+}
+#[cfg(target_os = "macos")]
+fn hex(raw:&[u8])->String{raw.iter().map(|b|format!("{b:02x}")).collect()}
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn protect(_raw:&[u8],_encrypt:bool)->Result<Vec<u8>,String>{Err("当前系统暂不支持安全保存登录会话".into())}
 fn save(session:&Session)->Result<String,String>{
     let slot=slot(&session.email);let path=session_path(&slot)?;
@@ -113,8 +142,8 @@ impl Connect {
         let(tx,rx)=mpsc::channel();let cancel=Arc::new(AtomicBool::new(false));let stopped=cancel.clone();
         std::thread::spawn(move||{let result=(||{
             let session=if let Some(header)=header{Session{email:email(&address)?,cookie:cookie(&header)?}}else{
-                #[cfg(windows)]{browser::login(&address,&stopped)?}
-                #[cfg(not(windows))]{return Err("Chrome 原生连接暂仅支持 Windows，可使用手动 Cookie 连接".into());}
+                #[cfg(any(windows, target_os = "macos"))]{browser::login(&address,&stopped)?}
+                #[cfg(not(any(windows, target_os = "macos")))]{return Err("Chrome 原生连接暂不支持当前系统，可使用手动 Cookie 连接".into());}
             };
             if stopped.load(Ordering::Relaxed){return Err("已取消 Gemini 连接".into());}
             if expected.as_deref().is_some_and(|s|s!=slot(&session.email)){return Err("当前浏览器是另一个 Google 账号，请切回原账号后重新连接".into());}

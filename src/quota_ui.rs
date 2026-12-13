@@ -4,6 +4,13 @@ use eframe::egui::{self,Color32};
 use std::collections::{HashMap,HashSet};
 use chrono::Datelike;
 
+/// 系统凭据库的名称：Windows 是凭据管理器，macOS 是钥匙串。界面文案据此显示。
+fn credential_store_label()->&'static str{
+    #[cfg(target_os = "macos")] { "系统钥匙串" }
+    #[cfg(windows)] { "Windows 凭据管理器" }
+    #[cfg(not(any(windows, target_os = "macos")))] { "系统凭据库" }
+}
+
 const CLAUDE_LOCAL_NOTICE:&str="由于 Claude 对网络使用环境要求较高，岛仔不会使用登录凭证向 Claude 服务发送任何请求，只读取本机用量记录与缓存，自动显示其中的重置时间；缺少有效记录时，显示“重置时间未知”。";
 
 #[derive(Default)]
@@ -928,7 +935,7 @@ impl App {
             settings_control_row(ui,"备注",56.0,|ui|{ui.add_sized([ui.available_width(),27.0],egui::TextEdit::singleline(&mut self.quota.alias).vertical_align(egui::Align::Center).hint_text("例如：个人、工作、备用"))});
             if self.quota.provider.api_key(){
                 let provider=self.quota.provider;
-                ui.label("仅查询额度；API Key 保存在 Windows 凭据管理器，不写入配置或缓存。");
+                ui.label(format!("仅查询额度；API Key 保存在{}，不写入配置或缓存。",credential_store_label()));
                 ui.add_enabled_ui(self.quota.api_connecting.is_none(),|ui|{
                     if provider.relay(){
                         if self.quota.connect_target.is_some(){ui.label(format!("使用已保存的 {} 接口",provider.name()));}
