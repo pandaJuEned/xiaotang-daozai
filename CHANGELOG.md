@@ -1,5 +1,11 @@
 # 更新记录
 
+## v0.9.5
+
+- 修复 WorkBuddy 在 macOS 上无法连接：登录流程整块只在 Windows 编译，Mac 上直接提示「WorkBuddy 登录暂仅支持 Windows」。现在只有「打开默认浏览器」一步分平台实现（Windows 走 `ShellExecute`，macOS 走 `open`），申请登录、轮询授权、查询积分、保存会话各平台共用。
+- WorkBuddy 客户端的登录文件名两平台不同：Windows 写 `workbuddy-desktop-ai.info`，macOS 写 `workbuddy-desktop.info`。「自动识别本机登录」现在两个名字都会找，Mac 上也能先读本机会话。
+- 打开默认浏览器失败时不再错误地提示「请检查 Windows 默认应用设置」。
+
 ## v0.9.4
 
 - 修复 macOS 上 AI 额度几乎不可用：添加 API Key 账号（中转站 / MiniMax / GLM / DeepSeek / OpenCode Go）的凭据读写原来只在 Windows 编译，在 Mac 上直接返回「当前系统不支持」，账号根本加不进去。现在两平台统一走系统凭据库（Windows 凭据管理器 / macOS 钥匙串），并接入进程内缓存避免反复弹授权框。

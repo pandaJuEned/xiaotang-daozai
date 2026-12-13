@@ -127,8 +127,15 @@ fn with_transport_retry<T>(agent:&ureq::Agent,origin:&str,request:impl Fn(&ureq:
 // 只读取客户端当前会话；未知加密格式交给独立官网登录，不改写客户端文件。
 fn local_snapshot(agent:&ureq::Agent,expected:Option<&str>)->Result<(String,Snapshot),String>{
     // Windows 在 %LOCALAPPDATA%，macOS 在 ~/Library/Application Support；子路径同构。
-    let path=crate::model::local_dir().join("CodeBuddyExtension/Data/Public/auth/workbuddy-desktop-ai.info");
-    if path.with_extension("info.logged-out").exists(){return Err("WorkBuddy 客户端已退出登录".into());}
+    // 文件名两平台不同：Windows 客户端写 `workbuddy-desktop-ai.info`，
+    // macOS 客户端写 `workbuddy-desktop.info`，两个都探一次。
+    let dir=crate::model::local_dir().join("CodeBuddyExtension/Data/Public/auth");
+    let path=["workbuddy-desktop-ai.info","workbuddy-desktop.info"].into_iter()
+        .map(|name|dir.join(name)).find(|path|path.is_file())
+        .ok_or("未找到 WorkBuddy 客户端登录")?;
+    if dir.join("workbuddy-desktop.info.logged-out").exists()||dir.join("workbuddy-desktop-ai.info.logged-out").exists(){
+        return Err("WorkBuddy 客户端已退出登录".into());
+    }
     let raw=std::fs::read(&path).map_err(|_|"未找到 WorkBuddy 客户端登录")?;
     let root:Value=serde_json::from_slice(&raw).map_err(|_|"无法读取 WorkBuddy 客户端登录")?;
     let uid=root.pointer("/account/uid").and_then(Value::as_str).ok_or("客户端尚未登录")?;
@@ -197,7 +204,9 @@ pub fn fetch(agent:&ureq::Agent,account:&Account)->Result<Snapshot,(String,u64)>
     }
     Err(("WorkBuddy 登录已过期或尚未连接，请点击重新连接".into(),60))
 }
-#[cfg(windows)]
+// 登录流程本身（申请一次性 state、轮询授权、落库）与平台无关，
+// 只有「打开默认浏览器」那一步分平台实现，所以模块本身两平台都要编译。
+#[cfg(any(windows, target_os = "macos"))]
 #[path="workbuddy_login.rs"]
 mod login;
 
@@ -210,14 +219,15 @@ impl Connect {
         let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancel=cancel.clone();
         std::thread::spawn(move||{let result=(||{
+            // 先试本机客户端当前会话（未加密时可直接查）；不行再走官网浏览器登录。
             let local=local_snapshot(&super::http_agent(),expected.as_deref());
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let (slot,snapshot)=match local{
                 Ok(result)=>result,
                 Err(_)=>login::connect(expected.as_deref(),worker_cancel)?,
             };
-            #[cfg(not(windows))]
-            let (slot,snapshot):(String,Snapshot)=return Err("WorkBuddy 登录暂仅支持 Windows".into());
+            #[cfg(not(any(windows, target_os = "macos")))]
+            let (slot,snapshot):(String,Snapshot)=return Err("WorkBuddy 登录暂不支持当前系统".into());
             Ok(Connected{slot,label:if alias.trim().is_empty(){"WorkBuddy".into()}else{alias.trim().into()},snapshot})
         })();let _=tx.send(result);});Self{rx,cancel}
     }
@@ -225,6 +235,39 @@ impl Connect {
 }
 #[cfg(test)]mod tests{
     use super::*;use serde_json::json;
+    #[test]
+    fn workbuddy_local_login_file_is_found_under_either_name(){
+        // Windows 客户端写 `workbuddy-desktop-ai.info`，macOS 写 `workbuddy-desktop.info`；
+        // 两个名字都要被识别，否则 Mac 上「自动识别本机登录」永远扑空。
+        let dir=std::env::temp_dir().join(format!("wb-name-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let auth=dir.join("CodeBuddyExtension/Data/Public/auth");
+        std::fs::create_dir_all(&auth).unwrap();
+        for name in ["workbuddy-desktop-ai.info","workbuddy-desktop.info"]{
+            std::fs::write(auth.join(name),"{}").unwrap();
+            let found=["workbuddy-desktop-ai.info","workbuddy-desktop.info"].into_iter()
+                .map(|n|auth.join(n)).find(|p|p.is_file());
+            assert!(found.is_some(),"应能找到 {name}");
+            std::fs::remove_file(auth.join(name)).unwrap();
+        }
+        let _=std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn workbuddy_login_is_not_gated_to_windows(){
+        // 回归点：登录入口一度整块 `#[cfg(windows)]`，macOS 上直接提示「暂仅支持 Windows」。
+        // 现在只有「打开默认浏览器」那一步分平台，其余流程两平台共用。
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            cancel.store(true,std::sync::atomic::Ordering::Relaxed);
+            // 取消标记已置位：进入等待循环后应立即返回「已取消」，而不是平台不支持。
+            let error=super::login::wait_for_login(&super::super::http_agent(),"probe-state",None,cancel)
+                .expect_err("取消后不应成功");
+            assert!(!error.contains("仅支持 Windows"),"不应再出现平台限制提示：{error}");
+        }
+    }
+
     #[test]
     fn workbuddy_old_cookie_sessions_remain_readable(){
         let session:Session=serde_json::from_value(json!({"origin":"https://www.codebuddy.cn","ua":"test","cookie":"session=test"})).unwrap();

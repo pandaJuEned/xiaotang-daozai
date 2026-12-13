@@ -1210,7 +1210,7 @@ impl eframe::App for Shell {
                 Cmd::Open(p) => {if let Err(e)=open_path(&p){self.app.say(e);}},
                 Cmd::OpenUrl(url)=>{
                     if let Some(url)=daozai::mail::web_url(&url) {
-                        if open_path(std::path::Path::new(&url)).is_err(){self.app.say("无法打开默认浏览器，请检查 Windows 默认应用设置");}
+                        if let Err(error)=open_path(std::path::Path::new(&url)){self.app.say(error);}
                     }
                 },
                 Cmd::CalendarImport=>{
