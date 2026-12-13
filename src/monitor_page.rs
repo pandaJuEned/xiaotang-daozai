@@ -36,6 +36,31 @@ const CELL_X: [f32; 2] = [160.0, 272.0];
 const CELL_Y: [f32; 2] = [28.0, 56.0];
 const POWER_Y: f32 = 86.0;
 
+/// 电源行文案。
+///
+/// 台式机（Mac mini / Mac Studio 这类）插着交流电且**没有电池**时，电量、余量、
+/// 充放功率、输入功率全都无从谈起，一一列成 `--` 只是噪音：此时整行只写
+/// 「交流供电」。有电池的机器仍按原来的六段式显示，缺哪项就占位哪项。
+fn power_line(p: &crate::monitor::PowerSnapshot) -> String {
+    let has_battery = p.battery_percent.is_some()
+        || p.remaining_wh.is_some()
+        || p.charging.is_some()
+        || p.discharging.is_some();
+    if p.ac_online == Some(true) && !has_battery {
+        return "交流供电".into();
+    }
+    let ac = p.ac_online.map(|v| if v { "已接入" } else { "未接入" }).unwrap_or("--");
+    let battery = p.battery_percent.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "--".into());
+    let remaining = p.remaining_wh.map(|v| format!("{v:.1}Wh")).unwrap_or_else(|| "--".into());
+    let flow = p
+        .charge_w
+        .map(|v| format!("充 {v:.1}W"))
+        .or_else(|| p.discharge_w.map(|v| format!("放 {v:.1}W")))
+        .unwrap_or_else(|| "充/放 --".into());
+    let input = p.ac_power_w.map(|v| format!("入 {v:.0}W")).unwrap_or_else(|| "入 --".into());
+    format!("电源 · 交流{ac} · 电池{battery} · 余{remaining} · {flow} · {input}")
+}
+
 fn load_color(v: f32) -> Color32 {
     if v < 40.0 {
         BLUE
@@ -213,17 +238,8 @@ impl App {
             }
         }
         let p = &m.power;
-        let ac = p.ac_online.map(|v| if v { "已接入" } else { "未接入" }).unwrap_or("--");
-        let battery = p.battery_percent.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "--".into());
-        let remaining = p.remaining_wh.map(|v| format!("{v:.1}Wh")).unwrap_or_else(|| "--".into());
-        let flow = p
-            .charge_w
-            .map(|v| format!("充 {v:.1}W"))
-            .or_else(|| p.discharge_w.map(|v| format!("放 {v:.1}W")))
-            .unwrap_or_else(|| "充/放 --".into());
-        let input = p.ac_power_w.map(|v| format!("入 {v:.0}W")).unwrap_or_else(|| "入 --".into());
         let power_text = c.fit(
-            &format!("电源 · 交流{ac} · 电池{battery} · 余{remaining} · {flow} · {input}"),
+            &power_line(p),
             9.0,
             W::Regular,
             CELL_W * 2.0 + 4.0,
@@ -344,5 +360,62 @@ impl App {
         let x1 = RIGHT - w1 - 7.0 - 14.0;
         c.text(x1, y, legend[0].0, 8.0, W::Regular, theme::DIM, H::Right);
         c.painter.circle_filled(c.pos(x1 - w0 - 7.0, y - 3.0), 2.2, legend[0].1);
+    }
+}
+
+#[cfg(test)]
+mod power_line_tests {
+    use super::power_line;
+    use crate::monitor::PowerSnapshot;
+
+    #[test]
+    fn desktop_on_ac_without_battery_shows_only_ac_power() {
+        // Mac mini / Mac Studio：插着电、没有电池，其余读数全空。
+        let power = PowerSnapshot { ac_online: Some(true), ..Default::default() };
+        assert_eq!(power_line(&power), "交流供电");
+    }
+
+    #[test]
+    fn ac_power_with_battery_still_lists_every_field() {
+        // 笔记本插电：有电池就要照常展示电量与充放功率。
+        let power = PowerSnapshot {
+            ac_online: Some(true),
+            battery_percent: Some(96.0),
+            charging: Some(true),
+            charge_w: Some(25.0),
+            remaining_wh: Some(52.0),
+            ac_power_w: Some(31.0),
+            ..Default::default()
+        };
+        let text = power_line(&power);
+        assert!(text.starts_with("电源 · 交流已接入"), "{text}");
+        assert!(text.contains("电池96%"), "{text}");
+        assert!(text.contains("余52.0Wh"), "{text}");
+        assert!(text.contains("充 25.0W"), "{text}");
+        assert!(text.contains("入 31W"), "{text}");
+    }
+
+    #[test]
+    fn battery_on_discharge_keeps_the_full_line() {
+        // 没插电的笔记本：不能用「交流供电」简化，缺的项继续占位。
+        let power = PowerSnapshot {
+            ac_online: Some(false),
+            battery_percent: Some(40.0),
+            charging: Some(false),
+            discharging: Some(true),
+            ..Default::default()
+        };
+        let text = power_line(&power);
+        assert!(text.starts_with("电源 · 交流未接入"), "{text}");
+        assert!(text.contains("电池40%"), "{text}");
+        assert!(text.contains("放 --") || text.contains("充/放 --"), "{text}");
+    }
+
+    #[test]
+    fn no_readings_falls_back_to_placeholders() {
+        // 什么都读不到时保持原样，不伪装成交流供电。
+        let text = power_line(&PowerSnapshot::default());
+        assert!(text.starts_with("电源 · 交流--"), "{text}");
+        assert!(!text.contains("交流供电"), "无读数时不能写成交流供电：{text}");
     }
 }

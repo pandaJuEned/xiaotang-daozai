@@ -542,6 +542,36 @@ unsafe extern "C" {
         source: *mut std::ffi::c_void,
     ) -> *mut std::ffi::c_void;
     fn IOPSGetTimeRemainingEstimate() -> f64;
+    fn IOPSGetProvidingPowerSourceType(blob: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+}
+
+/// 当前供电来源：`true` 表示插着交流电（含 UPS 这类外部电源）。
+///
+/// 独立的理由是台式机：Mac mini / Mac Studio 这类没有电池的机器，
+/// `IOPSCopyPowerSourcesList` 返回的是**空列表**，逐台电池的描述根本不存在。
+/// 但「现在是不是插着电」这件事仍然有意义，而且它只能由这里拿到——
+/// 旧实现一遇到空列表就整块返回默认值，连带把交流电状态也丢了，
+/// 界面于是变成一排 `--`。这里单独问 IOKit 系统级的供电来源，不依赖电池。
+fn providing_ac_power() -> Option<bool> {
+    use objc2::rc::Retained;
+    use objc2_foundation::{NSDictionary, NSString};
+
+    // SAFETY: 入参是 IOPSCopyPowerSourcesInfo 返回的 +1 对象，本函数只读；
+    // IOPSGetProvidingPowerSourceType 返回的是不持久的 CFStringRef，按需转成 String。
+    unsafe {
+        let blob = Retained::from_raw(
+            IOPSCopyPowerSourcesInfo()
+                as *mut NSDictionary<NSString, objc2::runtime::AnyObject>,
+        );
+        let Some(blob) = blob else { return None };
+        let kind = IOPSGetProvidingPowerSourceType(Retained::as_ptr(&blob) as *mut std::ffi::c_void);
+        if kind.is_null() {
+            return None;
+        }
+        // 文档写死只有三个取值："AC Power" / "Battery Power" / "UPS Power"。
+        let text = (kind as *const NSString).as_ref()?.to_string();
+        Some(matches!(text.as_str(), "AC Power" | "UPS Power"))
+    }
 }
 
 /// 从电源快照里读电池信息；台式机（没有电池）返回空结构，界面自动占位。
@@ -550,6 +580,10 @@ unsafe extern "C" {
 fn read_power() -> PowerSnapshot {
     use objc2::rc::Retained;
     use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
+
+    // 先问「现在靠什么电运行」：空列表的台式机也答得出来，笔记本则与下面的
+    // 电池描述互相印证。拿不到就保持 None，界面继续显示占位。
+    let system_ac = providing_ac_power();
 
     // SAFETY: 前三个函数返回 +1 的 CF 对象，这里包成 Retained 由它负责释放；
     // 返回空指针时直接降级，不会解引用。
@@ -560,7 +594,11 @@ fn read_power() -> PowerSnapshot {
             Retained::as_ptr(&blob) as *mut std::ffi::c_void,
         ) as *mut NSArray<objc2::runtime::AnyObject>);
         let Some(list) = list else { return PowerSnapshot::default() };
-        let Some(source) = list.firstObject() else { return PowerSnapshot::default() };
+        let Some(source) = list.firstObject() else {
+            // 没有电池的台式机走这里：电池相关的项全空，但交流电状态要留下来，
+            // 界面据此显示「交流供电」而不是一排 `--`。
+            return PowerSnapshot { ac_online: system_ac, ..Default::default() };
+        };
         let description = Retained::from_raw(IOPSGetPowerSourceDescription(
             Retained::as_ptr(&blob) as *mut std::ffi::c_void,
             Retained::as_ptr(&source) as *mut std::ffi::c_void,
@@ -583,17 +621,20 @@ fn read_power() -> PowerSnapshot {
         // `Is Charging` 可能以 NSNumber 形式出现，统一按数值判断。
         let charging = number("Is Charging").map(|value| value != 0.0);
 
-        // 台式机没有电池时两项都读不到，此时整块留空。
+        // 电池描述存在但一个数都读不到：仍把系统级供电来源留下，界面才不会全空。
         if percent.is_none() && on_ac.is_none() {
-            return PowerSnapshot::default();
+            return PowerSnapshot { ac_online: system_ac, ..Default::default() };
         }
         // 剩余时间：IOKit 用 -1 表示「正在计算」、-2 表示「未知」，只取非负值。
         let estimate = IOPSGetTimeRemainingEstimate();
+        let ac_online = on_ac.or(system_ac);
         PowerSnapshot {
-            ac_online: on_ac,
+            // 电池描述里的状态优先；它缺失时退回系统级读数。
+            ac_online,
             battery_percent: percent,
             charging,
-            discharging: charging.map(|charging| !charging && on_ac == Some(false)),
+            // 只有「没插电」才算放电；`ac_online` 未知时不做推断。
+            discharging: charging.map(|charging| !charging && ac_online == Some(false)),
             runtime_secs: (estimate >= 0.0).then_some(estimate as u32),
             ..Default::default()
         }
@@ -621,6 +662,17 @@ mod tests {
         // 真实枚举：这两个是本模块的基础能力，读不到说明接口用法错了。
         assert!(read_all_counters(&Counter32::default()).is_some(), "应能读到网卡计数");
         assert!(read_cpu_ticks().is_some_and(|ticks| !ticks.is_empty()), "应能读到 CPU tick");
+    }
+
+    #[test]
+    fn system_reports_a_power_source_even_without_a_battery() {
+        // 台式机（Mac mini / Mac Studio）没有电池，但「靠什么电运行」必须读得到；
+        // 读不到就会让电源行退化成一排 `--`。这里只要求不为 None，不断言具体值，
+        // 免得在电池供电的笔记本上跑 CI 时误报。
+        assert!(
+            providing_ac_power().is_some(),
+            "IOPSGetProvidingPowerSourceType 应能给出当前供电来源"
+        );
     }
 
     #[test]

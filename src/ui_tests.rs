@@ -8796,3 +8796,42 @@ fn presence_quota_history_points_are_uploaded(){
     assert!(points[2].remaining.unwrap()<points[0].remaining.unwrap());
 }
 
+
+#[test]
+fn monitor_page_shows_ac_power_only_on_battery_less_desktop(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.monitor=Some(crate::monitor::MonitorSnapshot{
+        cpu_percent:Some(18.0), mem_used_bytes:8_000_000_000, mem_total_bytes:16_000_000_000,
+        disk_percent:Some(49.0),
+        power:crate::monitor::PowerSnapshot{ac_online:Some(true),..Default::default()},
+        ..Default::default()
+    });
+    h.app.show_page(crate::app::MONITOR_PAGE);
+    for _ in 0..60 {h.frame(vec![]);}
+    let texts:Vec<String>=h.shapes.iter().filter_map(|s|if let egui::Shape::Text(t)=&s.shape{Some(t.galley.text().to_string())}else{None}).collect();
+    assert!(texts.iter().any(|t|t=="交流供电"),"无电池的台式机应只显示「交流供电」：{texts:?}");
+    assert!(!texts.iter().any(|t|t.contains("充/放 --")),"不应再列出空的充放功率：{texts:?}");
+}
+
+#[test]
+fn monitor_page_keeps_full_power_line_for_laptops(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.monitor=Some(crate::monitor::MonitorSnapshot{
+        cpu_percent:Some(18.0), disk_percent:Some(49.0),
+        power:crate::monitor::PowerSnapshot{
+            ac_online:Some(true), battery_percent:Some(96.0), charging:Some(true),
+            remaining_wh:Some(52.0), charge_w:Some(25.0), ac_power_w:Some(31.0),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    h.app.show_page(crate::app::MONITOR_PAGE);
+    for _ in 0..60 {h.frame(vec![]);}
+    let texts:Vec<String>=h.shapes.iter().filter_map(|s|if let egui::Shape::Text(t)=&s.shape{Some(t.galley.text().to_string())}else{None}).collect();
+    let line=texts.iter().find(|t|t.starts_with("电源 · ")).expect("应显示电源行").clone();
+    assert!(line.contains("电池96%"),"笔记本仍应显示电量：{line}");
+    assert!(line.contains("充 25.0W"),"笔记本仍应显示充电功率：{line}");
+}
+
