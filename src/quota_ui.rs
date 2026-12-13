@@ -35,6 +35,8 @@ pub(crate) struct State {
     pub limit_editor:Option<crate::quota_limit::Draft>,
     pub gemini_connecting:Option<quota::gemini::Connect>,pub gemini_email:String,pub gemini_cookie:String,
     pub doubao_connecting:Option<quota::doubao::Connect>,pub doubao_cookie:String,
+    /// 厦大 token 平台的会话令牌输入（只用于粘贴，连接后立即转进系统凭据库）。
+    pub xmu_token:String,
 }
 impl State {
     fn balance_text(&self,id:&str)->Option<String>{let s=self.rows.get(id)?.as_ref().ok()?;s.wallet.as_ref().map(|w|w.primary().compact()).or_else(||s.credits.as_ref().map(|c|c.compact())).or_else(||s.relay.as_ref().map(|q|q.compact()))}
@@ -724,7 +726,7 @@ impl App {
             self.quota.config=candidate;self.quota.rows.remove(id);self.quota.stale.remove(id);self.quota.busy.remove(id);self.quota.save_snapshots();
             self.quota.note=match if a.provider==Provider::Doubao{quota::doubao::forget(&a)}else{quota::api::cleanup_pending(&self.quota.config)}{Ok(())=>"账号已移除".into(),Err(error)=>error};return;
         }
-        if let Some(a)=self.quota.config.accounts.iter().find(|a|a.id==id){match a.provider{Provider::GrokBot=>quota::grok::forget(a),Provider::Gemini=>quota::gemini::forget(a),Provider::DeepSeek=>quota::deepseek::forget(a),Provider::WorkBuddy=>quota::workbuddy::forget(a),_=>{}}}
+        if let Some(a)=self.quota.config.accounts.iter().find(|a|a.id==id){match a.provider{Provider::GrokBot=>quota::grok::forget(a),Provider::Gemini=>quota::gemini::forget(a),Provider::DeepSeek=>quota::deepseek::forget(a),Provider::WorkBuddy=>quota::workbuddy::forget(a),Provider::Xmu=>quota::xmu::forget(a),_=>{}}}
         self.quota.config.accounts.retain(|a|a.id!=id);self.quota.config.colors.remove(id);self.quota.rows.remove(id);self.quota.stale.remove(id);self.quota.busy.remove(id);self.quota.save_snapshots();
         if self.quota.config.selected==id{self.quota.config.selected=self.quota.config.accounts.first().map(|a|a.id.clone()).unwrap_or_default();}
     }
@@ -991,6 +993,39 @@ impl App {
                     if ui.add_enabled(self.quota.gemini_connecting.is_none() && !self.quota.gemini_cookie.trim().is_empty()&&!self.quota.gemini_email.trim().is_empty(),egui::Button::new("验证并连接")).clicked(){self.quota.note.clear();self.quota.gemini_connecting=Some(quota::gemini::Connect::start(self.quota.alias.clone(),self.quota.gemini_email.clone(),Some(std::mem::take(&mut self.quota.gemini_cookie)),self.quota.connect_target.as_ref().and_then(|id|self.quota.config.accounts.iter().find(|a|&a.id==id)).and_then(|a|a.slot.clone())));}
                 });
                 if self.quota.gemini_connecting.is_some(){ui.horizontal(|ui|{ui.spinner();ui.label("正在连接并验证 Gemini 额度…");if ui.button("取消").clicked(){self.quota.gemini_connecting=None;self.quota.note="已取消 Gemini 连接".into();}});ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));}
+            }else if self.quota.provider==Provider::Xmu{
+                ui.label("查询厦门大学 token 平台的额度余额与今日/本月消耗。");
+                ui.add(egui::Label::new("只在校园网或校园 VPN 内可读。额度接口只认登录会话，不认 API Key。").wrap());
+                ui.horizontal(|ui|{
+                    if ui.button("打开控制台并登录").clicked(){
+                        self.pending.push(Cmd::OpenUrl("https://token.xmu.edu.cn/console".into()));
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label("登录后按 F12 → Console，执行下面这行，把结果粘贴到输入框：");
+                ui.horizontal(|ui|{
+                    ui.code("localStorage.getItem('llm_admin_token')");
+                    if ui.small_button("复制命令").clicked(){
+                        ui.ctx().copy_text("localStorage.getItem('llm_admin_token')".into());
+                    }
+                });
+                ui.add_sized([ui.available_width(),27.0],
+                    egui::TextEdit::singleline(&mut self.quota.xmu_token)
+                        .vertical_align(egui::Align::Center).password(true)
+                        .hint_text("粘贴 eyJ 开头的会话令牌"));
+                let ready=!self.quota.xmu_token.trim().is_empty();
+                if ui.add_enabled(ready,egui::Button::new("验证并连接")).clicked(){
+                    self.quota.note.clear();
+                    let token=std::mem::take(&mut self.quota.xmu_token);
+                    match quota::xmu::connect(&self.quota.alias,token,self.quota.connect_target.clone()){
+                        Ok(note)=>{self.quota.note=note;self.quota.connect_target=None;self.pending.push(Cmd::QuotaConnected);}
+                        Err(error)=>self.quota.note=error,
+                    }
+                }
+                if !self.quota.note.is_empty(){
+                    ui.add(egui::Label::new(egui::RichText::new(&self.quota.note)
+                        .size(12.0).color(ui.visuals().weak_text_color())).wrap());
+                }
             }else if self.quota.provider==Provider::Doubao{
                 ui.label("查询豆包网页会员的 5 小时、每周及活动额度。");
                 let expected=self.quota.connect_target.as_ref().and_then(|id|self.quota.config.accounts.iter().find(|account|&account.id==id)).and_then(|account|account.slot.clone());

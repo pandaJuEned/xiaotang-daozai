@@ -1,5 +1,12 @@
 # 更新记录
 
+## v0.9.6
+
+- AI 额度新增「厦大 token」来源：接入厦门大学 token 平台（token.xmu.edu.cn）的余额、今日与本月消耗。额度页可直接看到「余额 8.88 / 23.09 元」，今日/本月消耗作为附加项列出，并随 presence 心跳同步到 NOS。
+- 该平台只认登录会话，不认 API Key：`sk-` 开头的 Key 只能调模型，额度接口挂在 `/api/admin/*` 下需要会话 JWT。粘贴 API Key 会明确提示改用浏览器登录后的会话令牌（`localStorage.llm_admin_token`）。
+- 会话没有 refresh token，过期后只能重新登录；届时额度页会直接说明「会话已过期」并给出重新取的步骤，不当作网络故障。
+- 站点只在校园网/VPN 内可达（解析到私网 172.27.x.x），因此由校园网内的那台机器采集，NOS 服务器不需要触达私网。
+
 ## v0.9.5
 
 - 修复 WorkBuddy 在 macOS 上无法连接：登录流程整块只在 Windows 编译，Mac 上直接提示「WorkBuddy 登录暂仅支持 Windows」。现在只有「打开默认浏览器」一步分平台实现（Windows 走 `ShellExecute`，macOS 走 `open`），申请登录、轮询授权、查询积分、保存会话各平台共用。
