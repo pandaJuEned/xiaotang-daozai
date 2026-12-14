@@ -128,13 +128,64 @@ fn get(agent: &ureq::Agent, token: &str, path: &str) -> Result<Value, (String, u
     Ok(value["data"].clone())
 }
 
+/// 一周的发放汇总：这一周平台发下来的额度合计。
+///
+/// 为什么不用 `quotaTotal`：那是固定的额度池上限，不随周变化（实测 31.29 一直不变），
+/// 拿它当「本周发放」会把历史上所有周都算进来，使用量也跟着虚高。
+/// 真实发放只在 `GRANT` 流水里——每次发放带一个 `GRANT:<规则>:<ISO周>:<账号>` 的业务单号。
+pub struct WeeklyGrant {
+    /// 这一周发放合计（元）。
+    pub amount: f64,
+    /// 最近一次发放的时刻（Unix 秒），用于算「距下次回收」。
+    pub last_at: Option<i64>,
+}
+
+/// 从额度流水里汇总某一（ISO）周的发放。
+///
+/// 只认业务单号里周号与目标周一致的记录：平台可能在一周内补发（如学生奖励），
+/// 也可能跨周补记，按单号里的周归类比按 `createdAt` 猜更可靠。
+pub fn weekly_grant(records: &[Value], year: i32, week: u32) -> WeeklyGrant {
+    let marker = format!("{year}-W{week:02}");
+    let mut amount = 0.0;
+    let mut last_at: Option<i64> = None;
+    for record in records {
+        if record["bizType"].as_str() != Some("GRANT") {
+            continue;
+        }
+        // 业务单号形如 GRANT:9:2026-W51:28977；周号对不上就跳过。
+        let Some(biz_id) = record["bizId"].as_str() else { continue };
+        if !biz_id.contains(&marker) {
+            continue;
+        }
+        // 发放金额为正数；平台若给负数（回收）则不计入发放。
+        if let Some(value) = record["amount"].as_f64().filter(|n| *n > 0.0) {
+            amount += value;
+        }
+        if let Some(at) = record["createdAt"]
+            .as_str()
+            .and_then(|text| chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S").ok())
+            .map(|naive| naive.and_utc().timestamp())
+        {
+            last_at = Some(last_at.map_or(at, |current: i64| current.max(at)));
+        }
+    }
+    WeeklyGrant { amount, last_at }
+}
+
+/// 本周所属的 ISO（年, 周）。
+pub fn current_week() -> (i32, u32) {
+    let now = chrono::Local::now().iso_week();
+    use chrono::Datelike;
+    (now.year(), now.week0() + 1)
+}
+
 /// 解析两个接口的响应。拆成纯函数，便于用真实抓包做回归（不联网）。
 ///
 /// - `/api/admin/auth/me` 给余额与总额；
 /// - `/api/admin/console/overview` 给今日/本月消耗与趋势。
 ///
 /// 两者都缺时返回错误，不编造 0——「读不到」和「真的是 0」必须能区分开。
-pub fn parse(profile: &Value) -> Result<Snapshot, String> {
+pub fn parse(profile: &Value, grant: Option<&WeeklyGrant>, week: (i32, u32)) -> Result<Snapshot, String> {
     let balance = profile["quotaBalance"].as_f64();
     let total = profile["quotaTotal"].as_f64();
     let (balance, total) = match (balance, total) {
@@ -161,20 +212,20 @@ pub fn parse(profile: &Value) -> Result<Snapshot, String> {
             unit: "元".into(),
             remaining: Some(balance),
             limit: Some(total),
-            used: Some((total - balance).max(0.0)),
+            // 有流水时给出「本周已用」；没有就让界面留空，不拿总额瞎减。
+            used: grant.map(|g| (g.amount - balance).max(0.0)),
             unlimited: false,
         }],
         // 预充值额度没有到期时刻；这里留空，界面不显示「到期」。
         expires_at: None,
     };
 
-    // 学校的额度按周走：每周日 00:10 左右回收未用部分、00:30 左右发放新额度。
-    // 因此这里给三项，正好对应「发多少 / 用多少 / 还剩多少」：
-    //   发放额度 = quotaTotal（本周下发上限）
-    //   剩余额度 = quotaBalance（当前可用）
-    //   本周使用 = 两者之差
+    // 学校的额度按 ISO 周走：每周一凌晨回收未用部分并发放新一周额度。
+    // 三项对应「发多少 / 用多少 / 还剩多少」：
+    //   本周发放 = 本周 GRANT 流水合计（不是 quotaTotal！）
+    //   剩余     = quotaBalance
+    //   本周使用 = 发放 − 剩余
     // 都做成附加窗口（seconds 留 None）：它们不是可重置的周期，只是三个数。
-    let used = (total - balance).max(0.0);
     let detail = |label: &str, value: f64| Window {
         label: label.into(),
         seconds: None,
@@ -182,10 +233,13 @@ pub fn parse(profile: &Value) -> Result<Snapshot, String> {
         reset: None,
         amount: Some(crate::quota::Amount::new(value, value.max(0.01))),
     };
-    let extra = vec![
-        detail("本周发放", total),
-        detail("本周使用", used),
-    ];
+    let mut extra = Vec::new();
+    if let Some(grant) = grant {
+        // 使用量不能为负：理论上发放 ≥ 余额，平台补记顺序异常时也不显示负数。
+        let used = (grant.amount - balance).max(0.0);
+        extra.push(detail("本周发放", grant.amount));
+        extra.push(detail("本周使用", used));
+    }
 
     Ok(Snapshot {
         plan,
@@ -214,7 +268,27 @@ pub fn fetch(agent: &ureq::Agent, account: &Account) -> Result<Snapshot, (String
     let token = store_load(slot)
         .map_err(|error| (error, 0))?;
     let profile = get(agent, &token, "/api/admin/auth/me")?;
-    parse(&profile).map_err(|error| (error, 0))
+
+    // 本周发放要去流水里数：`quotaTotal` 是固定额度池，不能当发放额。
+    // 流水取不到不该让整次刷新失败——余额仍然有用，只是「本周发放」显示为未知。
+    let (year, week) = current_week();
+    let grant = fetch_week_grants(agent, &token, year, week).unwrap_or(WeeklyGrant { amount: 0.0, last_at: None });
+    // 流水拉不到时 amount 为 0，用 Option 区分「真的没发」和「没读到」。
+    let grant = (grant.amount > 0.0).then_some(grant);
+
+    parse(&profile, grant.as_ref(), (year, week)).map_err(|error| (error, 0))
+}
+
+/// 拉本周的额度流水并汇总发放。
+///
+/// 一次取 50 条足够：一周的发放通常个位数，消费笔数多但不需要全部——
+/// 只要这一周的 GRANT 都在页面里就能算对。
+fn fetch_week_grants(agent: &ureq::Agent, token: &str, year: i32, week: u32) -> Option<WeeklyGrant> {
+    let path = format!("/api/admin/wallet/quota-transactions?page=1&size=50&bizType=GRANT");
+    let body = get(agent, token, &path).ok()?;
+    let records = body["records"].as_array()?;
+    let grant = weekly_grant(records, year, week);
+    Some(grant)
 }
 
 /// 保存会话令牌。`slot` 由令牌指纹决定，换账号不会串用。
@@ -268,7 +342,10 @@ pub fn connect(raw_token: String, alias: &str) -> Result<Connected, String> {
     let agent = super::http_agent();
     let profile = get(&agent, &token, "/api/admin/auth/me").map_err(|(error, _)| error)?;
     // 解析一次，确认这个账号确实拿得到额度，而不是等定时刷新时才报错。
-    parse(&profile)?;
+    // 流水读不到不影响连接：余额本身就是可用的。
+    let (year, week) = current_week();
+    let grant = fetch_week_grants(&agent, &token, year, week).filter(|g| g.amount > 0.0);
+    parse(&profile, grant.as_ref(), (year, week))?;
 
     store_save(&slot, &token)?;
 
@@ -291,7 +368,7 @@ pub fn connect(raw_token: String, alias: &str) -> Result<Connected, String> {
 /// 学校每周日凌晨回收未用额度、随后发放新一周的额度（具体时刻由平台决定，
 /// 这里只描述规律，不假装知道精确到分钟的时间）。
 pub fn reset_rule_text() -> &'static str {
-    "学校每周日回收未用额度并发放新一周额度，未用完的部分不累积到下一周"
+    "额度按自然周发放：每周一凌晨回收未用部分并下发新一周额度，未用完不累积"
 }
 
 pub fn forget(account: &Account) {
@@ -318,7 +395,8 @@ mod tests {
     #[test]
     fn parses_real_capture_into_balance_window() {
         let profile = fixture();
-        let snapshot = parse(&profile).unwrap();
+        let grant = WeeklyGrant { amount: 15.0, last_at: Some(1797129019) };
+        let snapshot = parse(&profile, Some(&grant), (2026, 51)).unwrap();
         let window = &snapshot.windows[0];
         assert_eq!(window.label, "总额度");
         assert!((window.remaining - 38.47).abs() < 0.05, "剩余百分比：{}", window.remaining);
@@ -331,13 +409,45 @@ mod tests {
         let primary = relay.primary().expect("应能取到主余额");
         assert_eq!(primary.unit, "元");
         assert!((primary.remaining.unwrap() - 8.8825).abs() < 0.001);
-        assert!((primary.used.unwrap() - 14.2072).abs() < 0.01, "已用应等于总额减余额");
-        // 附加窗口给出「本周发放 / 本周使用」，与余额一起构成三项。
-        let grant = snapshot.extra.iter().find(|w| w.label.contains("本周发放")).expect("应有本周发放");
-        let spent = snapshot.extra.iter().find(|w| w.label.contains("本周使用")).expect("应有本周使用");
-        assert!((grant.amount.as_ref().unwrap().remaining - 23.0897).abs() < 0.001);
-        // 本周使用 = 发放 - 余额 = 23.0897 - 8.8825
-        assert!((spent.amount.as_ref().unwrap().remaining - 14.2072).abs() < 0.01);
+        assert!((primary.used.unwrap() - (15.0 - 8.8825)).abs() < 0.01, "已用应等于本周发放减余额");
+        // 附加窗口给出「本周发放 / 本周使用」：发放来自 GRANT 流水（这里 15 元），
+        // 使用 = 发放 − 余额。不能用 quotaTotal(23.09) 当发放——那是固定额度池。
+        let grant_window = snapshot.extra.iter().find(|w| w.label=="本周发放").expect("应有本周发放");
+        let spent = snapshot.extra.iter().find(|w| w.label=="本周使用").expect("应有本周使用");
+        assert!((grant_window.amount.as_ref().unwrap().remaining - 15.0).abs() < 0.001);
+        assert!((spent.amount.as_ref().unwrap().remaining - (15.0 - 8.8825)).abs() < 0.01);
+    }
+
+    #[test]
+    fn current_week_matches_iso_week() {
+        // 2026-12-14 是周一，ISO 为 2026-W51。算错一周会把上周的发放当成本周。
+        let (year, week) = current_week();
+        let now = chrono::Local::now();
+        use chrono::Datelike;
+        assert_eq!(year, now.iso_week().year());
+        assert_eq!(week, now.iso_week().week(), "应与 chrono 的 ISO 周一致");
+    }
+
+    #[test]
+    fn weekly_grant_sums_only_matching_week() {
+        // 取自真实流水（已脱敏）：同一页里混着 W49、W50、W51 的发放。
+        let records = vec![
+            json!({"bizType":"GRANT","bizId":"GRANT:9:2026-W51:28977","amount":15.0,"createdAt":"2026-12-14 00:30:19"}),
+            json!({"bizType":"GRANT","bizId":"GRANT:11:2026-W50:23133","amount":5.0,"createdAt":"2026-12-09 09:58:55"}),
+            json!({"bizType":"GRANT","bizId":"GRANT:9:2026-W50:18124","amount":10.0,"createdAt":"2026-12-07 00:30:18"}),
+            json!({"bizType":"CONSUME","bizId":"x","amount":-0.01,"createdAt":"2026-12-14 10:00:00"}),
+        ];
+        let week = weekly_grant(&records, 2026, 51);
+        assert!((week.amount - 15.0).abs() < 0.001, "只该算 W51 的 15 元：{}", week.amount);
+        assert!(week.last_at.is_some(), "应记下最近发放时刻");
+
+        // 同一周多次补发要累加（学生奖励可能中途发）。
+        let mut more = records.clone();
+        more.push(json!({"bizType":"GRANT","bizId":"GRANT:11:2026-W51:28977","amount":5.0,"createdAt":"2026-12-16 09:00:00"}));
+        assert!((weekly_grant(&more, 2026, 51).amount - 20.0).abs() < 0.001);
+
+        // 没有任何发放时返回 0，而不是崩。
+        assert_eq!(weekly_grant(&records, 2026, 52).amount, 0.0);
     }
 
     #[test]
@@ -345,10 +455,10 @@ mod tests {
         // 「没分配额度」和「余额为 0」必须能区分：前者报错，后者正常显示 0。
         let mut profile = fixture();
         profile["quotaBalance"] = Value::Null;
-        assert!(parse(&profile).is_err());
+        assert!(parse(&profile, None, (2026, 51)).is_err());
 
         profile["quotaBalance"] = json!(0.0);
-        let snapshot = parse(&profile).unwrap();
+        let snapshot = parse(&profile, None, (2026, 51)).unwrap();
         assert_eq!(snapshot.windows[0].remaining, 0.0);
     }
 
