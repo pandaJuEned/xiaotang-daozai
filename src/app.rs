@@ -1504,7 +1504,16 @@ impl App {
                 .unwrap_or_default();
             let mut windows = Vec::new();
             if let Some(snapshot) = snapshot {
-                for window in snapshot.rings().into_iter().take(2) {
+                // rings() 只取主窗口（百分比进度用），附加窗口要单独补上：
+                // 厦大的「本周发放 / 本周使用」就放在 extra 里，不带上的话
+                // NOS 那边只剩余额，看不到用了多少。
+                let extra: Vec<&crate::quota::Window> = snapshot
+                    .extra
+                    .iter()
+                    .filter(|window| window.amount.is_some())
+                    .take(2)
+                    .collect();
+                for window in snapshot.rings().into_iter().chain(extra).take(4) {
                     windows.push(crate::sync::PresenceQuotaWindow {
                         label: short(&window.label, 12),
                         remaining: window.remaining.clamp(0.0, 100.0),
@@ -1512,7 +1521,15 @@ impl App {
                         amount: window
                             .amount
                             .as_ref()
-                            .map(|amount| short(&amount.full(), 24))
+                            .map(|amount| {
+                                // 周期额度写「剩余 / 总额」；「本周发放 / 本周使用」这类
+                                // 单个数值写成「15.00 元」就好，别变成「15 / 15」。
+                                if window.seconds.is_none() && window.remaining == 0.0 {
+                                    format!("{:.2}", amount.remaining)
+                                } else {
+                                    short(&amount.full(), 24)
+                                }
+                            })
                             .unwrap_or_default(),
                     });
                 }
