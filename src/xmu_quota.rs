@@ -134,7 +134,7 @@ fn get(agent: &ureq::Agent, token: &str, path: &str) -> Result<Value, (String, u
 /// - `/api/admin/console/overview` 给今日/本月消耗与趋势。
 ///
 /// 两者都缺时返回错误，不编造 0——「读不到」和「真的是 0」必须能区分开。
-pub fn parse(profile: &Value, overview: &Value) -> Result<Snapshot, String> {
+pub fn parse(profile: &Value) -> Result<Snapshot, String> {
     let balance = profile["quotaBalance"].as_f64();
     let total = profile["quotaTotal"].as_f64();
     let (balance, total) = match (balance, total) {
@@ -144,8 +144,6 @@ pub fn parse(profile: &Value, overview: &Value) -> Result<Snapshot, String> {
 
     let percent = ((balance * 100.0 / total).clamp(0.0, 100.0)) as f32;
 
-    let today = overview["stats"]["todayCostYuan"].as_f64();
-    let month = overview["stats"]["monthCostYuan"].as_f64();
 
     let plan = profile["deptName"]
         .as_str()
@@ -170,27 +168,24 @@ pub fn parse(profile: &Value, overview: &Value) -> Result<Snapshot, String> {
         expires_at: None,
     };
 
-    // 今日/本月消耗作为附加窗口：label 自带文案，界面按「标签 + 数值」显示，
-    // seconds 留 None 表示不是周期额度（不参与常驻栏的环形进度）。
-    let mut extra = Vec::new();
-    if let Some(today) = today {
-        extra.push(Window {
-            label: "今日消耗".into(),
-            seconds: None,
-            remaining: 0.0,
-            reset: None,
-            amount: Some(crate::quota::Amount::new(today, today.max(0.01))),
-        });
-    }
-    if let Some(month) = month {
-        extra.push(Window {
-            label: "本月消耗".into(),
-            seconds: None,
-            remaining: 0.0,
-            reset: None,
-            amount: Some(crate::quota::Amount::new(month, month.max(0.01))),
-        });
-    }
+    // 学校的额度按周走：每周日 00:10 左右回收未用部分、00:30 左右发放新额度。
+    // 因此这里给三项，正好对应「发多少 / 用多少 / 还剩多少」：
+    //   发放额度 = quotaTotal（本周下发上限）
+    //   剩余额度 = quotaBalance（当前可用）
+    //   本周使用 = 两者之差
+    // 都做成附加窗口（seconds 留 None）：它们不是可重置的周期，只是三个数。
+    let used = (total - balance).max(0.0);
+    let detail = |label: &str, value: f64| Window {
+        label: label.into(),
+        seconds: None,
+        remaining: 0.0,
+        reset: None,
+        amount: Some(crate::quota::Amount::new(value, value.max(0.01))),
+    };
+    let extra = vec![
+        detail("本周发放", total),
+        detail("本周使用", used),
+    ];
 
     Ok(Snapshot {
         plan,
@@ -219,8 +214,7 @@ pub fn fetch(agent: &ureq::Agent, account: &Account) -> Result<Snapshot, (String
     let token = store_load(slot)
         .map_err(|error| (error, 0))?;
     let profile = get(agent, &token, "/api/admin/auth/me")?;
-    let overview = get(agent, &token, "/api/admin/console/overview")?;
-    parse(&profile, &overview).map_err(|error| (error, 0))
+    parse(&profile).map_err(|error| (error, 0))
 }
 
 /// 保存会话令牌。`slot` 由令牌指纹决定，换账号不会串用。
@@ -273,9 +267,8 @@ pub fn connect(raw_token: String, alias: &str) -> Result<Connected, String> {
     // 先验证再落库：令牌无效时不在钥匙串里留下任何痕迹。
     let agent = super::http_agent();
     let profile = get(&agent, &token, "/api/admin/auth/me").map_err(|(error, _)| error)?;
-    let overview = get(&agent, &token, "/api/admin/console/overview").map_err(|(error, _)| error)?;
     // 解析一次，确认这个账号确实拿得到额度，而不是等定时刷新时才报错。
-    parse(&profile, &overview)?;
+    parse(&profile)?;
 
     store_save(&slot, &token)?;
 
@@ -293,6 +286,14 @@ pub fn connect(raw_token: String, alias: &str) -> Result<Connected, String> {
     Ok(Connected { slot, label })
 }
 
+/// 额度回收规则的说明文字。
+///
+/// 学校每周日凌晨回收未用额度、随后发放新一周的额度（具体时刻由平台决定，
+/// 这里只描述规律，不假装知道精确到分钟的时间）。
+pub fn reset_rule_text() -> &'static str {
+    "学校每周日回收未用额度并发放新一周额度，未用完的部分不累积到下一周"
+}
+
 pub fn forget(account: &Account) {
     if let Some(slot) = &account.slot {
         store_delete(slot);
@@ -306,22 +307,18 @@ mod tests {
     use serde_json::json;
 
     /// 真实抓包（已脱敏）：余额 8.88 / 总额 23.09，今日 3.22、本月 14.21。
-    fn fixture() -> (Value, Value) {
-        (
-            json!({
-                "userId": 1, "username": "23120", "realName": "测试",
-                "deptName": "电子科学与技术学院（国家示范性微电子学院）",
-                "walletBalance": 0.0, "quotaBalance": 8.88251892, "quotaTotal": 23.08969548
-            }),
-            json!({"stats": {"todayCostYuan": 3.21853264, "monthCostYuan": 14.20717656,
-                             "topModel": "deepseek-v4.1-flash"}}),
-        )
+    fn fixture() -> Value {
+        json!({
+            "userId": 1, "username": "23120", "realName": "测试",
+            "deptName": "电子科学与技术学院（国家示范性微电子学院）",
+            "walletBalance": 0.0, "quotaBalance": 8.88251892, "quotaTotal": 23.08969548
+        })
     }
 
     #[test]
     fn parses_real_capture_into_balance_window() {
-        let (profile, overview) = fixture();
-        let snapshot = parse(&profile, &overview).unwrap();
+        let profile = fixture();
+        let snapshot = parse(&profile).unwrap();
         let window = &snapshot.windows[0];
         assert_eq!(window.label, "总额度");
         assert!((window.remaining - 38.47).abs() < 0.05, "剩余百分比：{}", window.remaining);
@@ -335,20 +332,23 @@ mod tests {
         assert_eq!(primary.unit, "元");
         assert!((primary.remaining.unwrap() - 8.8825).abs() < 0.001);
         assert!((primary.used.unwrap() - 14.2072).abs() < 0.01, "已用应等于总额减余额");
-        // 今日与本月消耗作为附加窗口。
-        assert!(snapshot.extra.iter().any(|w| w.label.contains("今日消耗")));
-        assert!(snapshot.extra.iter().any(|w| w.label.contains("本月消耗")));
+        // 附加窗口给出「本周发放 / 本周使用」，与余额一起构成三项。
+        let grant = snapshot.extra.iter().find(|w| w.label.contains("本周发放")).expect("应有本周发放");
+        let spent = snapshot.extra.iter().find(|w| w.label.contains("本周使用")).expect("应有本周使用");
+        assert!((grant.amount.as_ref().unwrap().remaining - 23.0897).abs() < 0.001);
+        // 本周使用 = 发放 - 余额 = 23.0897 - 8.8825
+        assert!((spent.amount.as_ref().unwrap().remaining - 14.2072).abs() < 0.01);
     }
 
     #[test]
     fn missing_balance_is_an_error_not_a_zero() {
         // 「没分配额度」和「余额为 0」必须能区分：前者报错，后者正常显示 0。
-        let (mut profile, overview) = fixture();
+        let mut profile = fixture();
         profile["quotaBalance"] = Value::Null;
-        assert!(parse(&profile, &overview).is_err());
+        assert!(parse(&profile).is_err());
 
         profile["quotaBalance"] = json!(0.0);
-        let snapshot = parse(&profile, &overview).unwrap();
+        let snapshot = parse(&profile).unwrap();
         assert_eq!(snapshot.windows[0].remaining, 0.0);
     }
 

@@ -39,7 +39,14 @@ pub(crate) struct State {
     pub xmu_token:String,
 }
 impl State {
-    fn balance_text(&self,id:&str)->Option<String>{let s=self.rows.get(id)?.as_ref().ok()?;s.wallet.as_ref().map(|w|w.primary().compact()).or_else(||s.credits.as_ref().map(|c|c.compact())).or_else(||s.relay.as_ref().map(|q|q.compact()))}
+    fn balance_text(&self,id:&str)->Option<String>{
+        let s=self.rows.get(id)?.as_ref().ok()?;
+        // 厦大是金额：胶囊里也要两位小数，别显示 13.7055。
+        if self.config.accounts.iter().any(|a|a.id==id&&a.provider==Provider::Xmu){
+            if let Some(amount)=s.relay.as_ref().and_then(|q|q.primary()){return Some(xmu_balance_text(amount));}
+        }
+        s.wallet.as_ref().map(|w|w.primary().compact()).or_else(||s.credits.as_ref().map(|c|c.compact())).or_else(||s.relay.as_ref().map(|q|q.compact()))
+    }
     fn balance_loading(&self,id:&str)->bool{self.balance_text(id).is_none()&&(self.busy.contains(id)||!self.rows.contains_key(id))}
     /// 环类账号跟随在图标右侧的数字：有具体点数时取主周期剩余点数（如 Kiro 的 904）。
     fn ring_tail_text(&self,id:&str)->Option<String>{self.rows.get(id)?.as_ref().ok()?.rings().first()?.amount.as_ref().map(Amount::short)}
@@ -284,6 +291,15 @@ fn reset_just_refilled(before:i64,had:f32,window:&quota::Window,now:i64)->bool{
 /// 常驻栏悬停文字：额度摘要 + 重置时刻（知道才带上，不知道就别编）。
 fn bar_tooltip_text(provider:&str,alias:&str,summary:&str,reset_note:&str)->String{
     if reset_note.is_empty(){format!("{provider} · {alias}\n{summary}")}else{format!("{provider} · {alias}\n{summary}\n{reset_note}")}
+}
+/// 厦大余额的显示文案：只给金额、两位小数（13.71 元）。
+/// 不拼总额、不拼百分比、不拼已用——余额是用户唯一关心的数。
+fn xmu_balance_text(amount:&quota::relay::Amount)->String{
+    amount.remaining.map(|n|format!("{n:.2} {}",amount.unit)).unwrap_or_else(||amount.remaining_text())
+}
+/// 从附加窗口里取某项的数值（厦大的「本周发放 / 本周使用」都放在 extra）。
+fn week_value(snapshot:&Snapshot,label:&str)->Option<f64>{
+    snapshot.extra.iter().find(|w|w.label==label).and_then(|w|w.amount.as_ref()).map(|a|a.remaining)
 }
 fn snapshot_details(snapshot:&Snapshot)->String{
     if let Some(relay)=&snapshot.relay{return relay.full();}
@@ -631,18 +647,30 @@ impl App {
             }else{let text=if self.quota.busy.contains(&a.id){"正在更新余额…"}else{result.and_then(|r|r.as_ref().err()).map(String::as_str).unwrap_or("等待更新余额")};for (i,line) in c.wrap(text,11.0,W::Regular,226.0,3).iter().enumerate(){c.text(125.0,92.0+i as f32*17.0,line,11.0,W::Regular,theme::GRAY,H::Left);}}
             return;
         }
-        if a.provider.relay(){
+        // 厦大是预充值余额，与中转站同一种展示：只给「还剩多少」。
+        if a.provider.relay()||a.provider==Provider::Xmu{
             logo(c,a.provider,85.0,105.0,44.0);
             if let Some(q)=snapshot.and_then(|s|s.relay.as_ref()){
                 if let Some(amount)=q.primary(){
                     let exhausted=amount.remaining.is_some_and(|n|n<=0.0)&&!amount.unlimited;
-                    let title=if matches!(amount.scope,quota::relay::Scope::Account){if amount.label=="账户余额"{"账户余额".into()}else{"账户剩余额度".into()}}else{format!("{}剩余",amount.label)};
+                    // 标题保持极简：厦大只写「余额」，中转站沿用原来的措辞。
+                    let title=if a.provider==Provider::Xmu{"余额".to_string()}
+                        else if matches!(amount.scope,quota::relay::Scope::Account){if amount.label=="账户余额"{"账户余额".into()}else{"账户剩余额度".into()}}else{format!("{}剩余",amount.label)};
                     c.text(125.0,78.0,&c.fit(&title,11.0,W::Semibold,176.0),11.0,W::Semibold,theme::GRAY,H::Left);
-                    let value=amount.remaining_text();let size=23.0*(225.0/c.text_w(&value,23.0,W::Semibold).max(225.0));
+                    // 金额按两位小数显示（13.71 元），比通用的四舍五入更符合看钱的习惯。
+                    let value=if a.provider==Provider::Xmu{xmu_balance_text(amount)}else{amount.remaining_text()};
+                    let size=23.0*(225.0/c.text_w(&value,23.0,W::Semibold).max(225.0));
                     c.text(125.0,109.0,&value,size,W::Semibold,if exhausted{Color32::from_rgb(255,166,77)}else{theme::WHITE},H::Left);
                     let detail=if exhausted{format!("{}已用尽",amount.label)}else if matches!(amount.scope,quota::relay::Scope::Subscription){
                         let reset=snapshot.and_then(|s|s.windows.iter().find(|w|w.label==amount.label)).and_then(|w|w.reset);
                         format!("{} · {}",q.source,reset_text(reset,&chrono::Local::now()))
+                    }else if a.provider==Provider::Xmu{
+                        // 副标题给「本周发放 / 已用」：配合主数字的余额，
+                        // 一眼能看出这周用了多少、发下来多少。
+                        let money=|v:Option<f64>|v.map(|n|format!("{n:.2} 元")).unwrap_or_else(||"—".into());
+                        let (grant,spent)=(snapshot.and_then(|s|week_value(s,"本周发放")),
+                                           snapshot.and_then(|s|week_value(s,"本周使用")));
+                        format!("本周发放 {} · 已用 {}",money(grant),money(spent))
                     }else{format!("{} · 以站点返回单位为准",q.source)};
                     c.text(125.0,132.0,&c.fit(&detail,10.5,W::Regular,225.0),10.5,W::Regular,if exhausted{Color32::from_rgb(255,166,77)}else{theme::GRAY},H::Left);
                 }else{
@@ -849,6 +877,22 @@ impl App {
                                 ui.label(egui::RichText::new(wallet.primary().full(wallet.primary().total)).size(20.0).strong());
                                 ui.label(egui::RichText::new(format!("充值 {} · 赠送 {}",wallet.primary().full(wallet.primary().topped_up),wallet.primary().full(wallet.primary().granted))).size(11.0).color(ui.visuals().weak_text_color()));
                             });
+                        }else if a.provider==Provider::Xmu{
+                            // 学校按周发放：显示「发放 / 使用 / 剩余」三项，余额最大最显眼。
+                            // 不显示百分比或「x / y」——那两条对判断「还能用多久」没帮助。
+                            let amount=s.relay.as_ref().and_then(|q|q.primary());
+                            let money=|value:Option<f64>|value.map(|n|format!("{n:.2}")).unwrap_or_else(||"—".into());
+                            let (grant,spent)=(week_value(s,"本周发放"),week_value(s,"本周使用"));
+                            ui.horizontal_wrapped(|ui|{
+                                ui.label(egui::RichText::new("余额").size(11.0).color(ui.visuals().weak_text_color()));
+                                let balance=amount.map(xmu_balance_text).unwrap_or_else(||"暂不可查询".into());
+                                ui.label(egui::RichText::new(balance).size(20.0).strong());
+                                ui.label(egui::RichText::new(format!("本周发放 {} · 已用 {}",money(grant),money(spent)))
+                                    .size(11.0).color(ui.visuals().weak_text_color()));
+                            });
+                            // 回收时刻提醒：周日 00:10 回收未用额度，别让余额白白过期。
+                            ui.label(egui::RichText::new(quota::xmu::reset_rule_text()).size(11.0)
+                                .color(ui.visuals().weak_text_color()));
                         }else if a.provider==Provider::ZCode && s.windows.is_empty(){
                             ui.label("已连接 · 暂无体验额度");
                         }else if let Some(details)=&s.kiro{
@@ -1141,6 +1185,20 @@ mod tests {
         // 重置文案随时间变化（今天 / 已过 / 未知），这里只要求给出时间信息，不绑死具体措辞。
         assert!(details.contains("重置") || details.contains("到期") || details.contains("等待刷新"),"{details}");
     }
+    #[test]
+    fn xmu_balance_text_is_just_the_amount(){
+        // 厦大是预充值余额：只给「13.71 元」，不拼总额、百分比、已用。
+        let amount=quota::relay::Amount{
+            scope:quota::relay::Scope::Account,label:"余额".into(),unit:"元".into(),
+            remaining:Some(13.7055),limit:Some(31.2866),used:Some(17.5811),unlimited:false,
+        };
+        let text=xmu_balance_text(&amount);
+        assert_eq!(text,"13.71 元","两位小数、只给余额：{text}");
+        assert!(!text.contains('/'),"不应出现「13.71 / 31.29」：{text}");
+        assert!(!text.contains('%'),"不应出现百分比：{text}");
+        assert!(!text.contains("已用"),"不应出现已用：{text}");
+    }
+
     #[test] fn api_details_include_third_window_tools_and_resets(){
         let w=|label:&str|quota::Window{label:label.into(),seconds:None,remaining:0.0,reset:Some(4102444800),amount:None};
         let snapshot=Snapshot{windows:vec![w("滚动"),w("本周"),w("本月")],extra:vec![w("工具额度")],..Default::default()};
