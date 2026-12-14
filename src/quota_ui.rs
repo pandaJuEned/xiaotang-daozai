@@ -421,7 +421,17 @@ impl App {
         self.quota.note.clear();self.quota.kiro_connecting=Some(quota::kiro::Connect::start(path,self.quota.alias.clone(),target));
     }
     pub fn quota_config(&self)->&Config{&self.quota.config}
-    pub fn quota_initialize(&mut self){if !crate::model::config_dir().join("ai-quota.json").exists(){self.quota.config.discover();self.quota.config.save();}self.quota.limits=crate::quota_limit::Limits::load();}
+    pub fn quota_initialize(&mut self){
+        // 只在「配置文件确实不存在」时自动识别一次。
+        // 识别不到任何账号就不写文件：否则会留下一个空壳配置，
+        // 下次启动也被当成「已初始化」，用户手动连的账号看起来就丢了。
+        let path=crate::model::config_dir().join("ai-quota.json");
+        if !path.exists(){
+            self.quota.config.discover();
+            if !self.quota.config.accounts.is_empty(){ self.quota.config.save(); }
+        }
+        self.quota.limits=crate::quota_limit::Limits::load();
+    }
     pub fn quota_pending(&mut self,accounts:&[Account]){self.quota.busy.extend(accounts.iter().map(|a|a.id.clone()));}
     pub fn quota_event(&mut self,event:quota::Event){
         let id=event.id.clone();
@@ -1017,8 +1027,17 @@ impl App {
                 if ui.add_enabled(ready,egui::Button::new("验证并连接")).clicked(){
                     self.quota.note.clear();
                     let token=std::mem::take(&mut self.quota.xmu_token);
-                    match quota::xmu::connect(&self.quota.alias,token,self.quota.connect_target.clone()){
-                        Ok(note)=>{self.quota.note=note;self.quota.connect_target=None;self.pending.push(Cmd::QuotaConnected);}
+                    match quota::xmu::connect(token,&self.quota.alias){
+                        Ok(connected)=>{
+                            // 与其它来源一致：先更新内存里的账号表，再落盘并触发一次刷新。
+                            // 重新连接指向已有账号时复用它的 id，历史曲线才不会断。
+                            let id=self.quota.config.connect_xmu(connected.slot,connected.label);
+                            self.quota.stale.remove(&id);
+                            self.quota.connect_target=None;
+                            self.quota.config.save();
+                            self.quota.note="厦大 token 已连接".into();
+                            self.pending.push(Cmd::QuotaConnected);
+                        }
                         Err(error)=>self.quota.note=error,
                     }
                 }

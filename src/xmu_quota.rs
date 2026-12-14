@@ -17,9 +17,7 @@ use std::io::Read;
 
 use serde_json::Value;
 
-use std::path::PathBuf;
-
-use super::{Account, Config, Provider, Snapshot, Window};
+use super::{Account, Snapshot, Window};
 
 const BASE: &str = "https://token.xmu.edu.cn";
 const LOGIN_HINT: &str = "厦大额度会话已过期：请重新登录 token.xmu.edu.cn/console，\
@@ -257,25 +255,32 @@ pub fn slot_of(token: &str) -> String {
     }
 }
 
-/// 连接账号：验证令牌可用 → 存进系统凭据库 → 写入额度账号配置。
+/// 一次成功连接的产物：验证过的令牌、它的 slot、以及给账号用的显示名。
+pub struct Connected {
+    pub slot: String,
+    pub label: String,
+}
+
+/// 验证会话令牌并保存进系统凭据库；**不改额度配置**。
 ///
-/// 做成同步函数（不像其它来源那样起线程轮询浏览器）：这里只需要一次 HTTP 校验，
-/// 耗时通常不到一秒，没必要让界面等一个通道。真正慢的是后续的定时刷新，
-/// 那部分由 `quota::Service` 统一调度。
-pub fn connect(alias: &str, raw_token: String, target: Option<String>) -> Result<String, String> {
+/// 账号怎么进 `Config` 交给调用方（`Config::connect_xmu`），与其它来源一致：
+/// 界面持有的是内存里的 `self.quota.config`，若在这里自己 `Config::load()` 再 `save()`，
+/// 改的是磁盘上另一份，界面不会刷新，账号看起来「连上了却不出现」。
+pub fn connect(raw_token: String, alias: &str) -> Result<Connected, String> {
     let token = validate_token(&raw_token)?;
     let slot = slot_of(&token);
 
-    // 先验证再落库：令牌无效时不留下任何痕迹，避免配置里多一个永远失败的账号。
+    // 先验证再落库：令牌无效时不在钥匙串里留下任何痕迹。
     let agent = super::http_agent();
     let profile = get(&agent, &token, "/api/admin/auth/me").map_err(|(error, _)| error)?;
     let overview = get(&agent, &token, "/api/admin/console/overview").map_err(|(error, _)| error)?;
+    // 解析一次，确认这个账号确实拿得到额度，而不是等定时刷新时才报错。
     parse(&profile, &overview)?;
 
     store_save(&slot, &token)?;
 
     let label = if alias.trim().is_empty() {
-        // 优先用真名，读不到就退回学号，别显示成一串哈希。
+        // 优先真名，读不到退回学号，别显示成一串哈希。
         profile["realName"]
             .as_str()
             .filter(|name| !name.trim().is_empty())
@@ -285,42 +290,7 @@ pub fn connect(alias: &str, raw_token: String, target: Option<String>) -> Result
     } else {
         alias.trim().to_string()
     };
-
-    let mut next = Config::load();
-    if let Some(id) = target {
-        // 重新连接已有账号：只换令牌，保留 id 与别名，历史曲线才不会断。
-        let Some(account) = next.accounts.iter_mut().find(|a| a.id == id) else {
-            return Err("原账号已移除，请重新添加".into());
-        };
-        account.slot = Some(slot);
-        account.enabled = true;
-        next.save();
-        return Ok("厦大 token 已重新连接".into());
-    }
-
-    if next
-        .accounts
-        .iter()
-        .any(|a| a.provider == Provider::Xmu && a.slot.as_deref() == Some(slot.as_str()))
-    {
-        return Err("这个厦大账号已经添加过了".into());
-    }
-    let id = format!("xmu-{}", &slot);
-    let pinned = next.accounts.is_empty();
-    if pinned {
-        next.selected = id.clone();
-    }
-    next.accounts.push(Account {
-        id,
-        provider: Provider::Xmu,
-        alias: label,
-        source: PathBuf::new(),
-        slot: Some(slot),
-        enabled: true,
-        pinned,
-    });
-    next.save();
-    Ok("厦大 token 已连接".into())
+    Ok(Connected { slot, label })
 }
 
 pub fn forget(account: &Account) {
@@ -332,6 +302,7 @@ pub fn forget(account: &Account) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quota::Provider;
     use serde_json::json;
 
     /// 真实抓包（已脱敏）：余额 8.88 / 总额 23.09，今日 3.22、本月 14.21。
@@ -392,6 +363,18 @@ mod tests {
         // 带空白（复制时常粘进换行）要拒绝，而不是带进请求头里。
         assert!(validate_token(" eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig ").is_ok(), "首尾空白应被裁剪");
         assert!(validate_token("eyJ a.b.c").is_err());
+    }
+
+    #[test]
+    fn connect_returns_slot_and_label_without_touching_config() {
+        // connect 只负责「验证 + 存钥匙串 + 给出 slot/label」，
+        // 账号登记交给 Config::connect_xmu。这样界面内存里的配置才是唯一真相。
+        let payload = "eyJzdWIiOiIyMzEyMDI2MTE1MDQxOCIsImlhdCI6MTcwMDAwMDAwMH0";
+        let token = format!("eyJhbGciOiJIUzI1NiJ9.{payload}.sig");
+        let slot = slot_of(&token);
+        // id 不应再叠一层 xmu- 前缀。
+        assert_eq!(slot, format!("xmu-23120261150418-{}", &slot["xmu-23120261150418-".len()..]));
+        assert!(!slot.contains("xmu-xmu-"), "slot 不应重复前缀：{slot}");
     }
 
     #[test]

@@ -65,14 +65,29 @@ impl Config {
     pub fn load()->Self {
         let path=crate::model::config_dir().join("ai-quota.json");
         let Ok(raw)=fs::read(&path) else {return Self::default();};
-        serde_json::from_slice(&raw).ok().map(|v|Self::from_json(&v)).unwrap_or_default()
+        let Ok(value)=serde_json::from_slice::<Value>(&raw) else { return Self::default() };
+        let config=Self::from_json(&value);
+        // 迁移过就把修正后的 id 写回磁盘，免得每次启动都重做一遍。
+        // 只在 `load()` 里做：`from_json` 是纯解析，测试与内存构造都会调它，
+        // 在那里落盘会让「解析配置」这种只读动作产生副作用。
+        if config.json()!=value { config.save(); }
+        config
     }
     fn from_json(v:&Value)->Self {
-        let accounts=v["accounts"].as_array().into_iter().flatten().filter_map(|a|Some(Account{
+        let mut accounts:Vec<Account>=v["accounts"].as_array().into_iter().flatten().filter_map(|a|Some(Account{
             id:a["id"].as_str()?.into(),provider:Provider::parse(a["provider"].as_str()?)?,alias:a["alias"].as_str()?.into(),source:PathBuf::from(a["source"].as_str()?),slot:a["slot"].as_str().map(str::to_owned),enabled:a["enabled"].as_bool().unwrap_or(true),pinned:a["pinned"].as_bool().unwrap_or(false)
         })).collect();
+        // 一次性修正：早期版本把 slot 的 `xmu-` 前缀又拼了一次，id 变成 `xmu-xmu-…`。
+        // slot 本身是对的，所以只改 id（并同步 selected），历史曲线与已存凭据都不动。
+        for account in accounts.iter_mut().filter(|a|a.provider==Provider::Xmu) {
+            if account.id.starts_with("xmu-xmu-") {
+                if let Some(slot)=&account.slot { account.id=slot.clone(); }
+            }
+        }
+        let mut selected=v["selected"].as_str().unwrap_or_default().to_string();
         let colors=v["colors"].as_object().into_iter().flatten().filter_map(|(id,value)|{let color=Accent::parse(value.as_str()?);(color!=Accent::Brand).then(||(id.clone(),color))}).collect();
-        Self{enabled:v["enabled"].as_bool().unwrap_or(true),compact:v["compact"].as_bool().unwrap_or(true),selected:v["selected"].as_str().unwrap_or_default().into(),accounts,colors}
+        if selected.starts_with("xmu-xmu-") { selected=selected.replacen("xmu-xmu-","xmu-",1); }
+        Self{enabled:v["enabled"].as_bool().unwrap_or(true),compact:v["compact"].as_bool().unwrap_or(true),selected,accounts,colors}
     }
     fn json(&self)->Value {let colors:serde_json::Map<String,Value>=self.colors.iter().map(|(id,color)|(id.clone(),json!(color.key()))).collect();json!({"enabled":self.enabled,"compact":self.compact,"selected":self.selected,"colors":colors,"accounts":self.accounts.iter().map(|a|json!({"id":a.id,"provider":a.provider.name(),"alias":a.alias,"source":a.source,"slot":a.slot,"enabled":a.enabled,"pinned":a.pinned})).collect::<Vec<_>>()})}
     pub fn save(&self) {let _=self.save_checked();}
@@ -116,6 +131,20 @@ impl Config {
         }
         let id=format!("WorkBuddy-{slot}");let pinned=true;
         self.selected=id.clone();self.accounts.push(Account{id:id.clone(),provider:Provider::WorkBuddy,alias,source:PathBuf::new(),slot:Some(slot),enabled:true,pinned});id
+    }
+    /// 把已验证的厦大会话令牌登记成一个额度账号；返回账号 id。
+    ///
+    /// 与其它来源同一模式：**只改内存里的 self**，不碰磁盘——调用方随后 `save()`。
+    /// 已存在同一 slot 时复用原账号（保留 id 与别名，历史曲线不断）。
+    pub(crate) fn connect_xmu(&mut self,slot:String,alias:String)->String{
+        if let Some(a)=self.accounts.iter_mut().find(|a|a.provider==Provider::Xmu && a.slot.as_deref()==Some(&slot)){
+            a.enabled=true;if !alias.trim().is_empty(){a.alias=alias;}self.selected=a.id.clone();return a.id.clone();
+        }
+        // slot 已自带 `xmu-` 前缀（由 slot_of 生成），直接用来做 id，避免 `xmu-xmu-…`。
+        let id=slot.clone();let pinned=self.pinned_indices().len()<3;
+        self.selected=id.clone();
+        self.accounts.push(Account{id:id.clone(),provider:Provider::Xmu,alias,source:PathBuf::new(),slot:Some(slot),enabled:true,pinned});
+        id
     }
     pub(crate) fn connect_gemini(&mut self,slot:String,alias:String)->String{
         if let Some(a)=self.accounts.iter_mut().find(|a|a.provider==Provider::Gemini && a.slot.as_deref()==Some(&slot)){
@@ -442,6 +471,38 @@ fn fetch(agent:&ureq::Agent,account:&Account)->Result<Snapshot,(String,u64)>{
 
 #[cfg(test)] mod tests {
     use super::*;
+    #[test]
+    fn legacy_double_prefixed_xmu_id_is_repaired_on_load(){
+        // 早期版本把 `xmu-` 前缀拼了两次。slot 是对的，只需把 id 修回来，
+        // 否则界面上「当前」按钮按 id 匹配会找不到这个账号。
+        let legacy=json!({"accounts":[{"id":"xmu-xmu-4370-abc","provider":"厦大 token",
+            "alias":"姚镔洋","source":"","slot":"xmu-4370-abc","enabled":true,"pinned":false}],
+            "selected":"xmu-xmu-4370-abc"});
+        let config=Config::from_json(&legacy);
+        assert_eq!(config.accounts[0].id,"xmu-4370-abc","id 应去掉重复前缀");
+        assert_eq!(config.accounts[0].slot.as_deref(),Some("xmu-4370-abc"),"slot 不应被改动");
+        assert_eq!(config.selected,"xmu-4370-abc","选中项要跟着改，否则界面选不中");
+    }
+
+    #[test]
+    fn xmu_connect_registers_account_and_is_idempotent(){
+        // 回归点：connect 一度自己 load/save 磁盘配置，界面持有的是内存副本，
+        // 于是「提示已连接但列表里没有账号」。现在只改内存，由调用方 save。
+        let mut config=Config::default();
+        let id=config.connect_xmu("xmu-23120261150418-abc123".into(),"姚同学".into());
+        assert_eq!(config.accounts.len(),1,"应新增一个账号");
+        assert_eq!(config.accounts[0].provider,Provider::Xmu);
+        assert_eq!(config.accounts[0].alias,"姚同学");
+        assert_eq!(config.selected,id,"新账号应被选中，界面立刻显示它");
+        assert_eq!(config.accounts[0].id,id);
+
+        // 同一个 slot 再次连接：复用原账号，不产生重复行（重连时曲线不断）。
+        let again=config.connect_xmu("xmu-23120261150418-abc123".into(),"".into());
+        assert_eq!(again,id,"应复用同一个 id");
+        assert_eq!(config.accounts.len(),1,"不应重复添加");
+        assert_eq!(config.accounts[0].alias,"姚同学","空别名不应覆盖已有名字");
+    }
+
     #[test] fn lightweight_quota_startup_has_no_unused_workers(){
         let mut service=Service::start();assert!(service.workers.is_empty(),"未启用额度来源时不应创建后台线程");
         assert!(service.refresh(vec![]));assert!(service.workers.is_empty());
