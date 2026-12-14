@@ -912,7 +912,12 @@ pub struct Interface {
 
 /// 枚举活动、非回环网卡；调用方在启动时取一次即可，热插拔后重启生效。
 #[cfg(windows)]
-pub fn list_interfaces() -> Vec<Interface> { crate::monitor_win::list_interfaces() }
+pub fn list_interfaces() -> Vec<Interface> {
+    crate::monitor_win::list_interfaces()
+        .into_iter()
+        .map(|item| Interface { index: item.index, name: item.name })
+        .collect()
+}
 #[cfg(target_os = "macos")]
 pub fn list_interfaces() -> Vec<Interface> {
     crate::monitor_mac::list_interfaces()
@@ -925,6 +930,18 @@ pub fn list_interfaces() -> Vec<Interface> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn list_interfaces_returns_the_shared_type_on_every_platform() {
+        // 回归：macOS 移植时 Windows 分支曾直接返回 monitor_win::Interface，
+        // 与对外声明的 monitor::Interface 是两个类型，导致 Windows 编译失败。
+        // 这里把结果绑定到显式类型，任何平台漏转换都会在编译期暴露。
+        let items: Vec<Interface> = list_interfaces();
+        for item in items {
+            let _: u32 = item.index;
+            let _: String = item.name;
+        }
+    }
 
     #[test]
     fn hottest_temp_takes_max_across_zones_and_gpu() {
