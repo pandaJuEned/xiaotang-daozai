@@ -33,6 +33,8 @@ pub const KEYS: &[&str] = &[
     "show_weather",
     "visible_pages",
     "page_order",
+    "time_island_visible",
+    "time_island_position",
     "resident_order",
     "notifications",
     "sound",
@@ -119,8 +121,10 @@ pub fn get(settings: &Settings, key: &str) -> Option<Value> {
         "show_clock" => Value::Bool(settings.show_clock),
         "resident_date" => Value::String(settings.resident_date.key().into()),
         "show_weather" => Value::Bool(settings.show_weather),
-        "visible_pages" => serde_json::to_value(settings.visible_pages).ok()?,
-        "page_order" => serde_json::to_value(settings.page_order).ok()?,
+        "visible_pages" => serde_json::to_value(&settings.visible_pages[..crate::app::TIME_ISLAND_PAGE]).ok()?,
+        "page_order" => serde_json::to_value(settings.base_order()).ok()?,
+        "time_island_visible" => Value::Bool(settings.visible_pages[crate::app::TIME_ISLAND_PAGE]),
+        "time_island_position" => Value::from(settings.time_position()),
         "resident_order" => serde_json::to_value(&settings.resident_order).ok()?,
         "notifications" => Value::Bool(settings.notifications),
         "sound" => Value::Bool(settings.sound),
@@ -249,7 +253,7 @@ pub fn set(settings: &mut Settings, key: &str, value: &Value) -> bool {
             if !next.iter().any(|enabled| *enabled) {
                 return false; // 全关会让岛仔没有页面可显示
             }
-            settings.visible_pages = next;
+            settings.visible_pages[..11].copy_from_slice(&next);
             true
         }
         "page_order" => {
@@ -267,7 +271,21 @@ pub fn set(settings: &mut Settings, key: &str, value: &Value) -> bool {
                 }
                 next[index] = page;
             }
-            settings.page_order = next;
+            let pos = settings.time_position();
+            settings.page_order[..11].copy_from_slice(&next);
+            settings.page_order[11] = crate::app::TIME_ISLAND_PAGE;
+            settings.set_time_position(pos);
+            true
+        }
+        "time_island_visible" => {
+            let Some(visible) = value.as_bool() else { return false };
+            if !visible && !settings.visible_pages[..crate::app::TIME_ISLAND_PAGE].contains(&true) { return false; }
+            settings.visible_pages[crate::app::TIME_ISLAND_PAGE] = visible;
+            true
+        }
+        "time_island_position" => {
+            let Some(position) = value.as_u64().filter(|&n| n < crate::app::PAGE_COUNT as u64) else { return false };
+            settings.set_time_position(position as usize);
             true
         }
         "resident_order" => {

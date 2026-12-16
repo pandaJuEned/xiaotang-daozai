@@ -35,8 +35,8 @@ fn settings_migrate_six_slots_and_keep_new_preferences() {
     assert!(!saved.show_clock && !saved.show_weather && saved.clock_seconds);
     assert_eq!(saved.resident_date, ResidentDate::LunarOnly);
     assert_eq!(saved.resident_order, settings.resident_order);
-    assert_eq!(saved.page_order, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    assert_eq!(saved.visible_pages, [true; 11]);
+    assert_eq!(saved.page_order, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert_eq!(saved.visible_pages, [true; crate::app::PAGE_COUNT]);
     for invalid in [
         "0,0,2,5,6,7,9",
         "0,1,2,5,6,7,99",

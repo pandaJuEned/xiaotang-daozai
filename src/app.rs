@@ -39,6 +39,8 @@ pub const WEATHER_PAGE: usize = 8;
 pub const MONITOR_PAGE: usize = 9;
 /// 异地页（第 11 个功能页面）：其他在线设备的天气、监控、番茄与提醒数。
 pub const REMOTE_PAGE: usize = 10;
+pub const TIME_ISLAND_PAGE: usize = 11;
+pub const PAGE_COUNT: usize = TIME_ISLAND_PAGE + 1;
 /// 各页沿用这些常量定位底部内容；高度统一后都指向同一个面板高。
 pub(crate) const WEATHER_H: f32 = PH;
 pub(crate) const MONITOR_H: f32 = PH;
@@ -68,8 +70,8 @@ fn pill_shadow(painter:&egui::Painter,rect:Rect,radius:f32,strength:f32){
         painter.rect_filled(r,radius+grow*0.8,Color32::from_black_alpha((255.0*a*strength) as u8));
     }
 }
-pub(crate) const PAGE_NAMES: [&str; 11] = ["音乐", "专注", "健康", "置物架", "待办", "邮箱", "AI 额度", "日程", "天气", "系统监控", "异地"];
-pub(crate) const PAGE_SETTINGS_TABS: [usize; 11] = [1,2,3,5,4,7,11,8,12,13,15];
+pub(crate) const PAGE_NAMES: [&str; PAGE_COUNT] = ["音乐", "专注", "健康", "置物架", "待办", "邮箱", "AI 额度", "日程", "天气", "系统监控", "异地", "时光岛"];
+pub(crate) const PAGE_SETTINGS_TABS: [usize; PAGE_COUNT] = [1,2,3,5,4,7,11,8,12,13,15,10];
 
 // ---------- 动效参数 ----------
 /// 悬停意图缓冲：光标停留这么久才真正展开（期间药丸轻微胀大作为反馈），防误触。
@@ -745,7 +747,8 @@ pub struct App {
     page_dir: f32,
     page_t0: f64,
     slide: Spring,
-    dots: [Spring; 11],
+    dots: [Spring; PAGE_COUNT],
+    pub(crate) time_island: crate::time_island::State,
     wheel_delta: f32,
     wheel_at: f64,
     wheel_page_at: f64,
@@ -1009,6 +1012,7 @@ impl App {
             page_t0: -10.0,
             slide: Spring::new(0.0, 260.0, 0.92),
             dots: std::array::from_fn(|i| Spring::new(if i == initial_page { 16.0 } else { 4.0 }, 380.0, 0.86)),
+            time_island: Default::default(),
             wheel_delta: 0.0,
             wheel_at: -1.0,
             wheel_page_at: -1.0,
@@ -1473,7 +1477,7 @@ impl App {
     }
 
     /// 额度摘要：本机所有已启用账号的余额、窗口与限流，供 NOS 汇总多台设备。
-    /// presence 有 8 KB 上限，这里主动截断（最多 12 个账号、每人 2 个窗口）并压短文字。
+    /// 最多 12 个账号、每人 4 个窗口。按实际字节数裁剪历史由发送端完成。
     fn quota_presence(&self) -> Option<crate::sync::PresenceQuota> {
         if !self.quota.config.enabled || self.quota.config.accounts.is_empty() {
             return None;
@@ -1506,9 +1510,9 @@ impl App {
                         .as_ref()
                         .map(|wallet| {
                             let primary = wallet.primary();
-                            format!("{} {}", primary.currency, primary.compact())
+                            format!("{} {:.4}", primary.currency, primary.total)
                         })
-                        .or_else(|| s.credits.as_ref().map(|credits| format!("{} 积分", credits.compact())))
+                        .or_else(|| s.credits.as_ref().map(|credits| format!("{:.4} 积分", credits.remaining)))
                         .or_else(|| s.relay.as_ref().map(|relay| relay.compact()))
                 })
                 .unwrap_or_default();
@@ -1551,6 +1555,7 @@ impl App {
                 }
             });
             accounts.push(crate::sync::PresenceQuotaAccount {
+                account_key: crate::sync::quota_account_key(&account.id),
                 provider: account.provider.name().to_string(),
                 alias: short(&account.alias, 16),
                 plan: snapshot.map(|s| short(&s.plan, 16)).unwrap_or_default(),
@@ -1569,9 +1574,10 @@ impl App {
                     .iter()
                     .map(|point| crate::sync::PresenceQuotaPoint {
                         at: point.at,
-                        balance: short(&point.balance, 24),
+                        balance: point.points.map_or_else(||short(&point.balance, 32), |v| format!("{v} 点")),
                         remaining: point.remaining,
                         window: short(&point.window, 12),
+                        reset: point.reset,
                     })
                     .collect(),
             });
@@ -1595,6 +1601,7 @@ impl App {
 
     /// 收到一份课表：转成统一事件模型，供日程页与常驻栏使用。
     pub fn set_nos_agenda(&mut self, agenda: crate::nos::Agenda) {
+        self.time_island.invalidate();
         // 课程 / 会议 / 考试 / 餐单 / 运动预约才进日程；待办只进待办页，
         // 否则同一条会在岛上出现两遍。
         // 课间休息（kind=break）单独存：日程页仍要显示，但来源标灰、且不抢「进行中」与主卡片。
@@ -1647,6 +1654,7 @@ impl App {
 
     /// 收到一份 NOS 生活数据：事项与待办一起进待办页，宠物 / 资产进对应分栏。
     pub fn set_nos_life(&mut self, life: crate::nos_life::Life) {
+        self.time_island.invalidate();
         self.nos_todos=Self::life_todos(&life);
         self.nos_matters=Self::life_matters(&life);
         self.nos_life=Some(life);
@@ -2253,6 +2261,9 @@ impl App {
         let mut cmds = Vec::new();
 
         self.tick(env, dt, elapsed);
+        if !self.open || self.page != TIME_ISLAND_PAGE || !self.module_on(TIME_ISLAND_PAGE) {
+            self.time_island.leave();
+        }
         self.sync_device(env);
         self.tick_alerts();
         let hud_active=self.notice.clone();
@@ -2364,7 +2375,8 @@ impl App {
                 let mail_list=self.page==5 && !self.mail.accounts.is_empty() && self.mail.open_uid.is_none() && self.mail_list_bounds().contains(design_cursor);
                 let music_volume=self.page==0 && (Rect::from_min_max(Pos2::new(354.0,106.0),Pos2::new(380.0,130.0)).contains(design_cursor)
                     || self.music_volume_open && crate::pages::MUSIC_VOLUME_RECT.contains(design_cursor));
-                if mail_reading || mail_list || music_volume {self.wheel_delta=0.0;}
+                let timeline_list = self.page == TIME_ISLAND_PAGE && self.time_island.list_page.is_some();
+                if mail_reading || mail_list || music_volume || timeline_list {self.wheel_delta=0.0;}
                 else {
                     // 累积高精度滚轮的小幅输入；停顿或反向时丢弃上一段余量。
                     if self.t-self.wheel_at>0.18 || self.wheel_delta*scroll<0.0 {self.wheel_delta=0.0;}
@@ -2403,7 +2415,8 @@ impl App {
             }
         } else {self.wheel_delta=0.0;}
         let volume_dragging=self.music_volume_open && ctx.is_being_dragged(egui::Id::new(("card-drag",true,"m-volume-track")));
-        let list_open=self.webdav_list_open && self.page==0;
+        let list_open=self.webdav_list_open && self.page==0
+            || self.page == TIME_ISLAND_PAGE && self.time_island.dragging && ctx.input(|i| i.pointer.primary_down());
         let want = (inside && !self.hover_lock && (self.compact_notices()||self.notice.is_none()||self.open)) || self.open && on_notice || (self.open && self.t<self.forced_open_until) || self.drag_hot || volume_dragging || list_open || (self.is_editing() && self.open);
         self.morph(want, inside, env.t, dt);
         self.update_pet(env, cx);
@@ -3361,7 +3374,7 @@ impl App {
         match page {
             QUOTA_PAGE => 176.0,
             CALENDAR_PAGE => 216.0,
-            WEATHER_PAGE | MONITOR_PAGE | REMOTE_PAGE => PH,
+            WEATHER_PAGE | MONITOR_PAGE | REMOTE_PAGE | TIME_ISLAND_PAGE => PH,
             MAIL_PAGE if self.mail.open_uid.is_some() => 236.0,
             _ => 140.0,
         }
@@ -3431,6 +3444,7 @@ impl App {
             MONITOR_PAGE if self.wireless_open => return,
             MONITOR_PAGE => ("系统", "监控", theme::CYAN),
             REMOTE_PAGE => ("异地", "设备", theme::CYAN),
+            TIME_ISLAND_PAGE => ("时光", "岛", theme::CYAN),
             8 if self.weather.solar_open => ("日出", "日落", theme::YELLOW),
             8 => ("当地", "天气", theme::CYAN),
             _ => ("岛仔", "设置", theme::WHITE),
@@ -3445,7 +3459,7 @@ impl App {
         let pages: Vec<_>=self.settings.page_order.iter().copied().filter(|page|self.settings.visible_pages[*page]).collect();
         if pages.len()<2 { return; }
         // 高页面（额度、天气、系统监控、异地两页）的箭头要下移，跟内容中线对齐。
-        let arrow_y=if self.page==6||self.page==8||self.page==MONITOR_PAGE||self.page==REMOTE_PAGE{88.0}else{68.0};
+        let arrow_y=if matches!(self.page, QUOTA_PAGE | WEATHER_PAGE | MONITOR_PAGE | REMOTE_PAGE | TIME_ISLAND_PAGE){88.0}else{68.0};
         let l = c.hit(8.0, arrow_y-13.0, 26.0, 26.0, "nav-l");
         let r = c.hit(385.0, arrow_y-13.0, 26.0, 26.0, "nav-r");
         let (lh, lp) = c.hover_t(&l);
@@ -3495,6 +3509,7 @@ impl App {
             CALENDAR_PAGE => self.page_calendar(c,env),
             MONITOR_PAGE => self.page_monitor(c,env),
             REMOTE_PAGE => self.page_remote(c,env),
+            TIME_ISLAND_PAGE => self.page_time_island(c, env),
             _ => self.page_settings(c),
         }
     }
@@ -3571,7 +3586,9 @@ impl App {
         let due: Vec<_> = self.todos.items.iter().enumerate().filter(|(_, item)| todo_on && item.reminder_due(&now)).map(|(i,item)| (i,item.text.clone())).collect();
         for (i,text) in due { self.todos.items[i].mark_reminded(&now); self.todos.save(); self.alert("待办到时间了", text, 4, true); }
         // 手动记下的「限流到点」：到点叫一次，半小时后记录自己退场。
-        let (due_limits,changed)=self.quota.limits.poll(chrono::Local::now().timestamp());
+        let quota_now = chrono::Local::now().timestamp();
+        if !env.screen_locked { self.quota_upcoming_resets(quota_now); }
+        let (due_limits,changed)=self.quota.limits.poll(quota_now);
         for limit in &due_limits{
             let model=if limit.model.is_empty(){String::new()}else{format!(" · {}",limit.model)};
             self.alert("额度限流已到时间",format!("{}{} · 现在可以正常使用了",limit.alias,model),6,true);

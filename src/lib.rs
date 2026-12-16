@@ -52,6 +52,7 @@ mod quota_limit;
 mod quota_ui;
 pub mod weather;
 mod weather_ui;
+mod time_island;
 mod weather_source_ui;
 mod qweather;
 pub mod nos;

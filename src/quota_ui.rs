@@ -4,6 +4,8 @@ use eframe::egui::{self,Color32};
 use std::collections::{HashMap,HashSet};
 use chrono::Datelike;
 
+mod analysis;
+
 /// 系统凭据库的名称：Windows 是凭据管理器，macOS 是钥匙串。界面文案据此显示。
 fn credential_store_label()->&'static str{
     #[cfg(target_os = "macos")] { "系统钥匙串" }
@@ -16,6 +18,7 @@ const CLAUDE_LOCAL_NOTICE:&str="由于 Claude 对网络使用环境要求较高�
 #[derive(Default)]
 pub(crate) struct State {
     cache_path:Option<std::path::PathBuf>,
+    analysis: analysis::Panel,
     pub config:Config,pub rows:HashMap<String,Result<Snapshot,String>>,pub busy:HashSet<String>,
     pub provider:Provider,pub alias:String,pub source:String,pub note:String,
     pub relay_manual:bool,
@@ -30,6 +33,8 @@ pub(crate) struct State {
     /// 上次看到的「窗口重置时刻 + 剩余百分比」，键是 `账号|窗口`。
     /// 用来判断某个额度窗口是不是刚刚翻页（重置后提醒一次）。
     pub reset_seen:HashMap<String,(i64,f32)>,
+    next_warning_check: i64,
+    warned_resets: HashMap<(String, String), i64>,
     /// 手动记下的「限流到点」记录；额度接口查不到限频时刻，只能靠用户看到提示时记一笔。
     pub limits:crate::quota_limit::Limits,
     pub limit_editor:Option<crate::quota_limit::Draft>,
@@ -451,29 +456,42 @@ impl App {
     pub fn quota_pending(&mut self,accounts:&[Account]){self.quota.busy.extend(accounts.iter().map(|a|a.id.clone()));}
     pub fn quota_event(&mut self,event:quota::Event){
         let id=event.id.clone();
+        let success=event.result.is_ok();
         self.quota.receive(event);
+        if !success || !self.quota.config.accounts.iter().any(|a|a.enabled && a.id==id){return;}
         self.quota_record_history(&id);
         self.quota_notice_reset(&id);
     }
 
-    /// 刷新成功后记一笔额度历史：余额文字 + 主窗口剩余，供「日耗」与 NOS 曲线。
+    /// 刷新成功后写入原始数值。常驻栏的紧凑显示会截断小数，不能用于统计。
     fn quota_record_history(&mut self,id:&str){
         let Some(Ok(snapshot))=self.quota.rows.get(id) else{return;};
-        if snapshot.at<=0{return;}
-        let balance=snapshot.wallet.as_ref().map(|wallet|{let primary=wallet.primary();format!("{} {}",primary.currency,primary.compact())})
-            .or_else(||snapshot.credits.as_ref().map(|credits|format!("{} 积分",credits.compact())))
-            .or_else(||snapshot.relay.as_ref().map(|relay|relay.compact()))
-            .unwrap_or_default();
-        let primary=snapshot.rings().first().map(|window|(window.label.clone(),window.remaining));
-        let point=crate::quota_history::Point{
-            at:snapshot.at,
-            balance,
-            remaining:primary.as_ref().map(|(_,remaining)|*remaining),
-            window:primary.map(|(label,_)|label).unwrap_or_default(),
-        };
-        self.quota_history.record(id,point);
-        self.quota_history.save();
+        let Some(account)=self.quota.config.accounts.iter().find(|a|a.id==id) else{return;};
+        if self.quota_history.record(id,analysis::point(snapshot,account.provider)) {
+            self.quota_history.save();
+        }
     }
+    pub(crate) fn quota_upcoming_resets(&mut self, now: i64) {
+        if !self.settings.quota_reset_soon || !self.settings.notifications || !self.quota.config.enabled
+            || !self.module_on(crate::app::QUOTA_PAGE) || self.fullscreen_hidden || now < self.quota.next_warning_check { return; }
+        self.quota.next_warning_check = now + 30;
+        self.quota.warned_resets.retain(|_, reset| *reset >= now - 120);
+        let mut notices = vec![];
+        for account in self.quota.config.accounts.iter().filter(|a| a.enabled) {
+            let Some(Ok(s)) = self.quota.rows.get(&account.id) else { continue };
+            if self.quota.stale.contains_key(&account.id) || !(0..=3600).contains(&now.saturating_sub(s.at)) { continue; }
+            for window in &s.windows {
+                let Some(reset) = window.reset.filter(|t| (1..=900).contains(&t.saturating_sub(now))) else { continue };
+                let key = (account.id.clone(), window.label.clone());
+                if self.quota.warned_resets.get(&key).is_some_and(|old| old.abs_diff(reset) <= 120) { continue; }
+                self.quota.warned_resets.insert(key, reset);
+                let name = if account.alias.is_empty() {account.provider.name()} else {&account.alias};
+                notices.push(format!("{name} · {} · 约 {} 分钟后重置", window.label, (reset-now+59)/60));
+            }
+        }
+        for text in notices { self.alert("额度即将重置", text, crate::app::QUOTA_PAGE, false); }
+    }
+
     /// 重置后提醒一次：窗口翻页、且上一次确实快用完了，才值得说一句。
     /// 没用过的窗口每 5 小时都会翻页，一律不提醒——否则就成了定时噪音。
     fn quota_notice_reset(&mut self,id:&str){
@@ -569,7 +587,7 @@ impl App {
             let tip=bar_tooltip_text(a.provider.name(),&a.alias,&summary,&reset_note);
             if bar_tooltip(c.hit(x-14.0,1.0,28.0+extra,28.0,("quota-pin",&a.id)),tip).clicked(){chosen=Some(a.id.clone());}
         }
-        if let Some(id)=chosen{self.quota.config.selected=id;self.quota.config.save();self.show_page(6);}
+        if let Some(id)=chosen{self.quota.analysis.open=false;self.quota.config.selected=id;self.quota.config.save();self.show_page(6);}
     }
     pub(crate) fn page_quota(&mut self,c:&Card){
         if c.hit(303.0,8.0,32.0,21.0,"quota-refresh").on_hover_text("刷新额度").clicked(){self.pending.push(Cmd::QuotaRefresh);}
@@ -579,11 +597,27 @@ impl App {
             c.text(43.0,80.0,"连接 AI 账号，查看剩余额度",10.5,W::Regular,theme::GRAY,H::Left);
             let(r,b)=crate::paint::capsule(c,43.0,92.0,94.0,24.0,"add-quota-account",theme::BTN,theme::BTN_HOVER);b.text(90.0,108.0,"添加账号",10.0,W::Semibold,theme::WHITE,H::Center);if r.clicked(){self.settings_tab=11;self.open_settings();}return;
         };
-        let indices=self.quota.config.ordered_indices(false);
+        let mut indices=self.quota.config.ordered_indices(false);
+        analysis::controls(c,&mut self.quota,&mut indices);
         let pos=indices.iter().position(|i|*i==selected).unwrap_or(0);let start=pos/3*3;let mut picked=None;
-        if indices.len()>3{for (x,offset,label)in [(42.0,-1isize,"‹"),(357.0,1,"›")]{if c.hit(x-7.0,30.0,18.0,19.0,("quota-account-next",offset)).clicked(){picked=Some(indices[(pos as isize+offset).rem_euclid(indices.len() as isize) as usize]);}c.text(x+2.0,44.0,label,13.0,W::Regular,theme::GRAY,H::Center);}}
-        for (column,index)in indices.iter().skip(start).take(3).enumerate(){let a=&self.quota.config.accounts[*index];let x=59.0+column as f32*99.0;let on=*index==selected;let colors=accent_colors(&self.quota.config,a);let color=colors[0];let(r,b)=crate::paint::capsule(c,x,30.0,94.0,21.0,&format!("quota-account-{}",a.id),if on{Color32::from_rgb(color.r()/5,color.g()/5,color.b()/5)}else{Color32::BLACK},theme::BTN_HOVER);let text=b.fit(&a.alias,10.5,W::Regular,84.0);b.text(x+47.0,45.0,&text,10.5,W::Regular,if on{colors[1]}else{theme::GRAY},H::Center);if r.on_hover_text(format!("{} · {}",a.provider.name(),a.alias)).clicked(){picked=Some(*index);}}
+        // 展开顶栏中间是日期、时钟和拖动区，分析入口与账号同行。
+        if indices.len()>3{for (x,offset,label)in [(42.0,-1isize,"‹"),(293.0,1,"›")]{if c.hit(x-7.0,30.0,18.0,19.0,("quota-account-next",offset)).clicked(){picked=Some(indices[(pos as isize+offset).rem_euclid(indices.len() as isize) as usize]);}c.text(x+2.0,44.0,label,13.0,W::Regular,theme::GRAY,H::Center);}}
+        for (column,index) in indices.iter().skip(start).take(3).enumerate(){
+            let a=&self.quota.config.accounts[*index];
+            let x=54.0+column as f32*78.0;
+            let on=*index==selected;
+            let colors=accent_colors(&self.quota.config,a);
+            let color=colors[0];
+            let (r,b)=crate::paint::capsule(c,x,30.0,74.0,21.0,&format!("quota-account-{}",a.id),if on{Color32::from_rgb(color.r()/5,color.g()/5,color.b()/5)}else{Color32::BLACK},theme::BTN_HOVER);
+            let text=b.fit(&a.alias,10.5,W::Regular,66.0);
+            b.text(x+37.0,45.0,&text,10.5,W::Regular,if on{colors[1]}else{theme::GRAY},H::Center);
+            if r.on_hover_text(format!("{} · {}",a.provider.name(),a.alias)).clicked(){picked=Some(*index);}
+        }
         if let Some(i)=picked{self.quota.config.selected=self.quota.config.accounts[i].id.clone();self.quota.config.save();}
+        if self.quota.analysis.open {
+            analysis::draw(c,&mut self.quota,&self.quota_history,picked.unwrap_or(selected));
+            return;
+        }
         let a=&self.quota.config.accounts[selected];let result=self.quota.rows.get(&a.id);let snapshot=result.and_then(|r|r.as_ref().ok());
         let colors=accent_colors(&self.quota.config,a);
         if let Some(s)=snapshot.filter(|s|s.at>0){
@@ -595,13 +629,7 @@ impl App {
                     else if a.provider==Provider::Claude{format!("本地记录 · {time}")}
                     else if let Some(wallet)=&s.wallet{let b=wallet.primary();if wallet.balances.len()>1{let other=wallet.balances.iter().find(|other|other.currency!=b.currency).unwrap();format!("另有 {} {} · {time}",other.currency,other.full(other.total))}else{format!("{} · {time} 更新",b.currency)}}
                     else{format!("{time} 更新")};
-                // 24 小时变化：余额掉了多少、窗口剩余掉了几个百分点，写在同一行尾巴上。
-                let trend=self.quota_history.daily_change(&a.id,chrono::Local::now().timestamp()).map(|(balance,remaining)|{
-                    let mut parts=Vec::new();
-                    if let Some(delta)=balance{parts.push(format!("日耗 {}{:.2}",if delta<=0.0{"-"}else{"+"},delta.abs()));}
-                    if let Some(delta)=remaining{parts.push(format!("窗口 {:+.0}%",delta));}
-                    parts.join(" · ")
-                }).filter(|text|!text.is_empty());
+                let trend=self.quota.analysis.today(&self.quota_history,a,s);
                 let status=trend.map(|trend|format!("{status} · {trend}")).unwrap_or(status);
                 let x=if a.provider.balance(){125.0}else{157.0};let width=357.0-x;let y=154.0;
                 c.centered_text(x,y,&c.fit(&status,10.0,W::Regular,width),10.0,W::Regular,if stale.is_some()&&!busy{Color32::from_rgb(255,166,77)}else{theme::DIM},H::Left);
@@ -839,7 +867,12 @@ impl App {
             ui.separator();
             setting_row(ui,"收起时显示常驻账号","WorkBuddy 积分在前，DeepSeek 余额在最后",&mut self.quota.config.compact);
             ui.separator();
-            setting_row(ui,"重置后提醒一次","额度回血时提示一下；只在重置前快用完的窗口发，没动过的窗口不吵",&mut self.settings.quota_reset_notice);
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.settings.quota_reset_soon,"重置前 15 分钟提醒")
+                    .on_hover_text("在本机岛上提示有明确重置时间的额度窗口");
+                ui.checkbox(&mut self.settings.quota_reset_notice,"重置后提醒一次")
+                    .on_hover_text("只在重置前快用完的窗口恢复后提醒");
+            });
         });
         ui.add_space(10.0);
         ui.horizontal_wrapped(|ui|{
@@ -1489,7 +1522,7 @@ impl App {
         }
         let hit=c.hit(cx-17.0,mid-height/2.0,34.0,height,("quota-side",&a.id));
         if bar_tooltip(hit,format!("{} · {}\n{}",a.provider.name(),a.alias,summary)).clicked(){
-            self.quota.config.selected=a.id.clone();self.quota.config.save();self.show_page(6);
+            self.quota.analysis.open=false;self.quota.config.selected=a.id.clone();self.quota.config.save();self.show_page(6);
         }
     }
 }

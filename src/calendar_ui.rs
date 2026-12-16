@@ -96,7 +96,7 @@ pub(crate) fn marker_colors(sources:&[Source<'_>])->Vec<Color32> {
 }
 
 pub(crate) struct Entry<'a> {pub event:&'a mail::Meeting,pub sources:Vec<Source<'a>>}
-fn entry_key(event:&mail::Meeting)->String {
+pub(crate) fn entry_key(event:&mail::Meeting)->String {
     if event.uid.is_empty(){format!("{}|{}",event.start,event.title.trim())}else{calendar::dedupe_key(event)}
 }
 pub(crate) fn has_ended(event:&mail::Meeting,now:i64)->bool {

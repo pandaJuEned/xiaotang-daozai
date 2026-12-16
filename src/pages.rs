@@ -1321,6 +1321,13 @@ impl App {
         }
     }
 
+    pub(crate) fn nos_task_rows(&self, today: &str) -> Vec<(&crate::model::TodoItem, u8, usize)> {
+        let mut rows: Vec<_> = self.nos_todos.iter().enumerate().map(|(j,item)|(item,1u8,j)).collect();
+        rows.extend(self.nos_matters.iter().enumerate().map(|(j,item)|(item,2u8,j)));
+        rows.sort_by_key(|(item,kind,j)| (item.done_for(today),item.due.clone().unwrap_or_default(),*kind,*j));
+        rows
+    }
+
     pub(crate) fn page_todo(&mut self, c: &Card, env: &Env, _cmds: &mut Vec<Cmd>) {
         // 分栏最后画：宠物 / 资产页的卡片从顶部铺开，先画会被盖住。
         match self.todo_view {
@@ -1336,13 +1343,7 @@ impl App {
         // 第四个元素是 NOS 列表里的序号，只用于稳定的 egui 控件 id。
         let mut rows: Vec<(crate::model::TodoItem, Option<usize>, u8, usize)> = order.iter()
             .map(|&i|(self.todos.items[i].clone(),Some(i),0u8,0usize)).collect();
-        let mut nos: Vec<_> = self.nos_todos.iter().enumerate()
-            .map(|(j,item)|(item,1u8,j)).collect();
-        nos.extend(self.nos_matters.iter().enumerate().map(|(j,item)|(item,2u8,j)));
-        nos.sort_by_key(|(item,kind,j)|{
-            (item.done_for(&env.today),item.due.clone().unwrap_or_default(),*kind,*j)
-        });
-        rows.extend(nos.into_iter().map(|(item,kind,j)|(item.clone(),None,kind,j)));
+        rows.extend(self.nos_task_rows(&env.today).into_iter().map(|(item,kind,j)|(item.clone(),None,kind,j)));
         let count = rows.len();
         let pop = self.todo_pop.pos.abs().min(0.4);
         let hc = c.scaled(60.0, 50.0, 1.0 + pop * 0.25);

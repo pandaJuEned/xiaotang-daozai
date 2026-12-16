@@ -316,8 +316,8 @@ pub struct Settings {
     pub browser_minimal: bool,
     pub avoid_browsers: bool,
     pub avoid_apps: Vec<(String,String)>,
-    pub visible_pages: [bool; 11],
-    pub page_order: [usize; 11],
+    pub visible_pages: [bool; crate::app::PAGE_COUNT],
+    pub page_order: [usize; crate::app::PAGE_COUNT],
     pub show_clock: bool,
     pub resident_date: ResidentDate,
     pub show_weather: bool,
@@ -347,6 +347,8 @@ pub struct Settings {
     pub elevated_sensors: bool,
     /// 额度重置后提示一次；只在「重置前确实快用完」的窗口上发，避免每 5 小时都吵一次。
     pub quota_reset_notice: bool,
+    /// 仅本机，默认关闭。重置前 15 分钟在岛上提示。
+    pub quota_reset_soon: bool,
     pub clock_12h: bool,
     pub clock_period: u8,
     pub clock_seconds: bool,
@@ -430,13 +432,30 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true; 11], page_order: [0,1,2,3,4,5,6,7,8,9,10], show_battery: true, show_net_speed: false, show_course: false, show_quota: true, show_calendar_status: false, show_cpu: false, show_gpu: false, show_memory: false, show_disk: false, show_temperature: true, show_remote_monitor: false, elevated_sensors: false, quota_reset_notice: true, clock_12h: false, clock_period: 0, clock_seconds: false, show_clock: true, resident_date: ResidentDate::Off, show_weather: true, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true,
+        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true; crate::app::PAGE_COUNT], page_order: std::array::from_fn(|i| i), show_battery: true, show_net_speed: false, show_course: false, show_quota: true, show_calendar_status: false, show_cpu: false, show_gpu: false, show_memory: false, show_disk: false, show_temperature: true, show_remote_monitor: false, elevated_sensors: false, quota_reset_notice: true, clock_12h: false, clock_period: 0, clock_seconds: false, show_clock: true, resident_date: ResidentDate::Off, show_weather: true, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true,
+            quota_reset_soon: false,
             wireless_battery: true, airpods_battery: false, show_bluetooth: true, bluetooth_pinned: Vec::new(), bluetooth_resident_style: 0, bluetooth_resident_custom: false, bluetooth_battery_notifications: true,
             read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, avoid_top_bar: true, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code: true, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new(), nos_enabled: false, nos_base_url: String::new(), sync_enabled: false, sync_primary_device: String::new() }
     }
 }
 
 impl Settings {
+    // 旧版曾用第十二位保存独立的异地监控页。旧字段继续存十一页，时光岛另存位置与开关。
+    pub(crate) fn base_order(&self) -> Vec<usize> {
+        self.page_order.iter().copied().filter(|&page| page != crate::app::TIME_ISLAND_PAGE).collect()
+    }
+
+    pub(crate) fn time_position(&self) -> usize {
+        self.page_order.iter().position(|&page| page == crate::app::TIME_ISLAND_PAGE).unwrap_or(crate::app::TIME_ISLAND_PAGE)
+    }
+
+    pub(crate) fn set_time_position(&mut self, position: usize) {
+        let from = self.time_position();
+        if position >= self.page_order.len() { return; }
+        if from < position { self.page_order[from..=position].rotate_left(1); }
+        else { self.page_order[position..=from].rotate_right(1); }
+    }
+
     /// 主窗口（灵动岛）的界面缩放倍率。
     pub fn island_scale(&self) -> f32 {
         island_size_value(self.island_size) as f32 / 100.0
@@ -468,8 +487,12 @@ impl Settings {
         let mut s = Self::default();
         let mut wireless_seen = false;
         let mut resident_custom_seen = false;
+        let mut time_visible = None;
+        let mut time_position = None;
         for (k, v) in read_kv(&config_dir().join("settings.txt")) {
             match k.as_str() {
+                "time_island_visible" if matches!(v.as_str(), "0" | "1") => time_visible = Some(v == "1"),
+                "time_island_position" => time_position = v.parse::<usize>().ok(),
                 "settings_theme" => s.settings_theme=crate::settings_theme::SettingsTheme::parse(&v),
                 "display_id" => s.display_id = v,
                 "skin" => {
@@ -497,9 +520,9 @@ impl Settings {
                         // 0.7.0 的 12 页顺序里第 12 位（旧异地监控）并入「异地」页。
                         if order.len()==12 && (0..12).all(|page|order.contains(&page)) {
                             let merged: Vec<usize>=order.into_iter().filter(|page|*page!=11).collect();
-                            if merged.len()==11 { s.page_order.copy_from_slice(&merged); }
+                            if merged.len()==11 { s.page_order[..11].copy_from_slice(&merged); }
                         } else if order.len()==11 && (0..11).all(|page|order.contains(&page)) {
-                            s.page_order.copy_from_slice(&order);
+                            s.page_order[..11].copy_from_slice(&order);
                         } else if order.len()==10 && (0..10).all(|page|order.contains(&page)) {
                             // 旧配置里没有异地页：接在最后，其余顺序保持不变。
                             s.page_order[..10].copy_from_slice(&order);
@@ -537,6 +560,7 @@ impl Settings {
                 "show_remote_monitor" => s.show_remote_monitor = v != "0",
                 "elevated_sensors" => s.elevated_sensors = v != "0",
                 "quota_reset_notice" => s.quota_reset_notice = v != "0",
+                "quota_reset_soon" => s.quota_reset_soon = v == "1",
                 "visible_pages" if (6..=12).contains(&v.len()) && v.bytes().all(|b| b==b'0' || b==b'1') => {
                     // 0.7.0 曾有 12 页：异地天气与监控合并为一页，第 12 位并入第 11 位。
                     let mut merged: Vec<bool> = v.bytes().take(11).map(|b| b==b'1').collect();
@@ -605,6 +629,8 @@ impl Settings {
                 _ => {}
             }
         }
+        if let Some(position) = time_position { s.set_time_position(position); }
+        if let Some(visible) = time_visible { s.visible_pages[crate::app::TIME_ISLAND_PAGE] = visible; }
         if !s.visible_pages.contains(&true) { s.visible_pages[0]=true; }
         // 旧版关闭蓝牙通知同时也停用了监听，升级时尊重这一选择。
         if !wireless_seen { s.wireless_battery = s.bluetooth_notifications; }
@@ -634,8 +660,10 @@ impl Settings {
                 ("browser_minimal".into(), (self.browser_minimal as u8).to_string()),
                 ("avoid_browsers".into(), (self.avoid_browsers as u8).to_string()),
                 ("avoid_apps".into(), serde_json::to_string(&self.avoid_apps).unwrap_or_default()),
-                ("visible_pages".into(), self.visible_pages.iter().map(|enabled|if *enabled {'1'}else{'0'}).collect()),
-                ("page_order".into(),self.page_order.iter().map(usize::to_string).collect::<Vec<_>>().join(",")),
+                ("visible_pages".into(), self.visible_pages[..crate::app::TIME_ISLAND_PAGE].iter().map(|enabled|if *enabled {'1'}else{'0'}).collect()),
+                ("page_order".into(),self.base_order().iter().map(usize::to_string).collect::<Vec<_>>().join(",")),
+                ("time_island_visible".into(),u8::from(self.visible_pages[crate::app::TIME_ISLAND_PAGE]).to_string()),
+                ("time_island_position".into(),self.time_position().to_string()),
                 ("resident_order".into(),self.resident_order.iter().map(usize::to_string).collect::<Vec<_>>().join(",")),
                 ("clock_period".into(), self.clock_period.to_string()),
                 ("clock_12h".into(), (self.clock_12h as u8).to_string()),
@@ -656,6 +684,7 @@ impl Settings {
                 ("show_remote_monitor".into(), (self.show_remote_monitor as u8).to_string()),
                 ("elevated_sensors".into(), (self.elevated_sensors as u8).to_string()),
                 ("quota_reset_notice".into(), (self.quota_reset_notice as u8).to_string()),
+                ("quota_reset_soon".into(), u8::from(self.quota_reset_soon).to_string()),
                 ("read_notifications".into(),(self.read_notifications as u8).to_string()),
                 ("wechat_notifications".into(),(self.wechat_notifications as u8).to_string()),
                 ("wecom_notifications".into(),(self.wecom_notifications as u8).to_string()),

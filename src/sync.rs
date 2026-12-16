@@ -773,12 +773,42 @@ pub fn delete_device(cfg: &Config, device_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 同设备内区分同名账号。原始账号 id 可能包含来源信息，不写入心跳。
+pub(crate) fn quota_account_key(id: &str) -> String {
+    let hash = ring::digest::digest(&ring::digest::SHA256, id.as_bytes());
+    hash.as_ref()[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// NOS 将紧凑 UTF-8 JSON 限在 8 KiB 内。先公平地缩短历史，再裁剪次要窗口。
+/// 在后台发送线程执行，保留本机历史及每个账号最新的采样点。
+fn presence_payload(state: &PresenceOut) -> serde_json::Value {
+    const LIMIT: usize = 8192;
+    let mut value = serde_json::json!(state);
+    let mut bytes = serde_json::to_vec(&value).unwrap_or_default().len();
+    if bytes <= LIMIT { return value; }
+    let Some(accounts) = value.get_mut("quota").and_then(|q| q["accounts"].as_array_mut()) else { return value };
+    // JSON 数组删除一项时同时少一个逗号。预留少量空间给服务端浮点格式差异。
+    for (field, min) in [("history", 1), ("windows", 1), ("history", 0)] {
+        while bytes > LIMIT - 128 {
+            let Some(rows) = accounts.iter_mut().filter_map(|a| a[field].as_array_mut())
+                .filter(|rows| rows.len() > min).max_by_key(|rows| rows.len()) else { break };
+            let removed = if field == "history" { rows.remove(0) } else { rows.pop().unwrap() };
+            bytes = bytes.saturating_sub(removed.to_string().len() + usize::from(!rows.is_empty()));
+        }
+    }
+    while bytes > LIMIT - 128 && !accounts.is_empty() {
+        let removed = accounts.pop().unwrap();
+        bytes = bytes.saturating_sub(removed.to_string().len() + usize::from(!accounts.is_empty()));
+    }
+    value
+}
+
 /// 在场心跳：不进变更流、90 秒过期，只给其他设备「看一眼」本机天气与监控。
 fn send_presence(agent: &ureq::Agent, cfg: &Config, state: &PresenceOut) -> Result<(), String> {
     let base = normalize_base(&cfg.base_url);
     let body = serde_json::json!({
         "device": cfg.device_id,
-        "state": state,
+        "state": presence_payload(state),
     });
     let _: serde_json::Value = post_json(
         agent,
@@ -868,6 +898,8 @@ pub struct PresenceQuota {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct PresenceQuotaAccount {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account_key: String,
     /// 服务商中文名（WorkBuddy / Claude / Kiro …）。
     #[serde(default)]
     pub provider: String,
@@ -880,7 +912,7 @@ pub struct PresenceQuotaAccount {
     /// 余额文字（「¥ 12.34」「3044 积分」），没有余额的账号为空。
     #[serde(default)]
     pub balance: String,
-    /// 额度窗口（5 小时 / 本周 …），最多两个，与岛上常驻栏一致。
+    /// 主窗口与附加数值窗口，合计最多四个。
     #[serde(default)]
     pub windows: Vec<PresenceQuotaWindow>,
     /// 手动记下的限流记录：模型与恢复时刻。
@@ -906,6 +938,38 @@ pub struct PresenceQuotaPoint {
     pub remaining: Option<f32>,
     #[serde(default)]
     pub window: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset: Option<i64>,
+}
+
+#[cfg(test)]
+mod quota_presence_tests {
+    use super::*;
+
+    #[test]
+    fn quota_payload_caps_bytes_across_twelve_accounts_and_preserves_recent_samples() {
+        let accounts = (0..12).map(|i| PresenceQuotaAccount {
+            account_key: quota_account_key(&format!("local-private-id-{i}")),
+            provider: "厦大 token".into(), alias: "同名账号".into(),
+            history: (1..=12).map(|j| PresenceQuotaPoint {
+                at: 1800000000 + j, remaining: Some(43.21), balance: "12.98 元".into(),
+                window: "本周".into(), reset: Some(1800600000),
+            }).collect(), ..Default::default()
+        }).collect();
+        let state = PresenceOut { quota: Some(PresenceQuota {accounts, at: 1800000020}), ..Default::default() };
+        let payload = presence_payload(&state);
+        assert!(payload.to_string().len() <= 8192);
+        assert!(!payload.to_string().contains("local-private-id"));
+        let accounts = payload["quota"]["accounts"].as_array().unwrap();
+        assert_eq!(accounts.len(),12);
+        assert_ne!(accounts[0]["account_key"],accounts[1]["account_key"]);
+        for account in accounts {
+            let last=account["history"].as_array().unwrap().last().unwrap();
+            assert_eq!(last["at"],1800000012);
+            assert_eq!(last["reset"],1800600000);
+        }
+        assert_eq!(state.quota.unwrap().accounts[0].history.len(),12);
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
