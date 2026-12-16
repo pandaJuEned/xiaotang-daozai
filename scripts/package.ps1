@@ -12,13 +12,21 @@ try {
     if (-not $SkipBuild) {
         $env:CARGO_BUILD_JOBS = '1'
         $previousProbe = $env:DAOZAI_BUNDLED_CPU_PROBE
+        $previousHalo = $env:DAOZAI_BUNDLED_HALO
         try {
+            $haloDir = Join-Path $targetDirectory 'x86_64-pc-windows-msvc\halo-battery'
+            & (Join-Path $projectRoot 'vendor\halo-battery\build.ps1') -OutputDirectory $haloDir | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw 'Wireless helper build failed' }
+            $env:DAOZAI_BUNDLED_HALO = (Get-Item -LiteralPath (Join-Path $haloDir 'dist\daozai-halo.exe')).FullName
             $probeDir = Join-Path $targetDirectory 'x86_64-pc-windows-msvc\cpu-temperature-probe'
             & (Join-Path $projectRoot 'tools\cpu-temperature-probe\publish.ps1') -OutputDirectory $probeDir
             $env:DAOZAI_BUNDLED_CPU_PROBE = (Get-Item -LiteralPath (Join-Path $probeDir 'CpuTemperatureProbe.exe')).FullName
             cargo +stable-x86_64-pc-windows-msvc build --locked --release --bin daozai --target x86_64-pc-windows-msvc
             if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
-        } finally { $env:DAOZAI_BUNDLED_CPU_PROBE = $previousProbe }
+        } finally {
+            $env:DAOZAI_BUNDLED_CPU_PROBE = $previousProbe
+            $env:DAOZAI_BUNDLED_HALO = $previousHalo
+        }
     }
     if (-not $Executable) {
         $Executable = Join-Path $targetDirectory 'x86_64-pc-windows-msvc\release\daozai.exe'
