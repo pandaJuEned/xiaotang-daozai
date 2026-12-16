@@ -319,6 +319,14 @@ pub struct Settings {
     pub resident_order: Vec<usize>,
     pub system_hud: bool,
     pub bluetooth_notifications: bool,
+    /// 本机采集选项和设备标识不参与跨设备同步。
+    pub wireless_battery: bool,
+    pub airpods_battery: bool,
+    pub show_bluetooth: bool,
+    pub bluetooth_pinned: Vec<String>,
+    pub bluetooth_resident_style: u8,
+    pub bluetooth_resident_custom: bool,
+    pub bluetooth_battery_notifications: bool,
     pub read_notifications:bool,
     pub wechat_notifications:bool,
     pub wecom_notifications:bool,
@@ -399,7 +407,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true; 11], page_order: [0,1,2,3,4,5,6,7,8,9,10], show_battery: true, show_net_speed: false, show_course: false, show_quota: true, show_calendar_status: false, show_cpu: false, show_gpu: false, show_memory: false, show_disk: false, show_temperature: true, show_remote_monitor: false, elevated_sensors: false, quota_reset_notice: true, clock_12h: false, clock_period: 0, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, avoid_top_bar: true, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code: true, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new(), nos_enabled: false, nos_base_url: String::new(), sync_enabled: false, sync_primary_device: String::new(), nos_server_enabled: false, nos_server_auto_start: false, nos_server_dir: String::new(), nos_server_python: String::new(), nos_server_host: crate::nos_server::DEFAULT_HOST.into(), nos_server_port: crate::nos_server::DEFAULT_PORT }
+        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true; 11], page_order: [0,1,2,3,4,5,6,7,8,9,10], show_battery: true, show_net_speed: false, show_course: false, show_quota: true, show_calendar_status: false, show_cpu: false, show_gpu: false, show_memory: false, show_disk: false, show_temperature: true, show_remote_monitor: false, elevated_sensors: false, quota_reset_notice: true, clock_12h: false, clock_period: 0, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, wireless_battery: true, airpods_battery: false, show_bluetooth: true, bluetooth_pinned: Vec::new(), bluetooth_resident_style: 0, bluetooth_resident_custom: false, bluetooth_battery_notifications: true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, avoid_top_bar: true, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code: true, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new(), nos_enabled: false, nos_base_url: String::new(), sync_enabled: false, sync_primary_device: String::new(), nos_server_enabled: false, nos_server_auto_start: false, nos_server_dir: String::new(), nos_server_python: String::new(), nos_server_host: crate::nos_server::DEFAULT_HOST.into(), nos_server_port: crate::nos_server::DEFAULT_PORT }
     }
 }
 
@@ -429,6 +437,8 @@ impl Settings {
 
     pub fn load() -> Self {
         let mut s = Self::default();
+        let mut wireless_seen = false;
+        let mut resident_custom_seen = false;
         for (k, v) in read_kv(&config_dir().join("settings.txt")) {
             match k.as_str() {
                 "settings_theme" => s.settings_theme=crate::settings_theme::SettingsTheme::parse(&v),
@@ -513,6 +523,13 @@ impl Settings {
                 "notification_preview" => s.notification_preview=v=="1",
                 "system_hud" => s.system_hud = v != "0",
                 "bluetooth_notifications" => s.bluetooth_notifications = v != "0",
+                "wireless_battery" => { wireless_seen = true; s.wireless_battery = v == "1"; }
+                "airpods_battery" => s.airpods_battery = v == "1",
+                "show_bluetooth" => s.show_bluetooth = v != "0",
+                "bluetooth_pinned" => s.bluetooth_pinned = serde_json::from_str(&v).unwrap_or_default(),
+                "bluetooth_resident_style" => s.bluetooth_resident_style = u8::from(v == "1"),
+                "bluetooth_resident_custom" => { resident_custom_seen = true; s.bluetooth_resident_custom = v == "1"; }
+                "bluetooth_battery_notifications" => s.bluetooth_battery_notifications = v != "0",
                 "notifications" => s.notifications = v != "0",
                 "system_notify" => s.system_notify = v != "0",
                 "sound" => s.sound = v == "1",
@@ -564,6 +581,9 @@ impl Settings {
             }
         }
         if !s.visible_pages.contains(&true) { s.visible_pages[0]=true; }
+        // 旧版关闭蓝牙通知同时也停用了监听，升级时尊重这一选择。
+        if !wireless_seen { s.wireless_battery = s.bluetooth_notifications; }
+        if !resident_custom_seen { s.bluetooth_resident_custom = !s.bluetooth_pinned.is_empty(); }
         // 旧版只有一个指定城市：迁移进已保存列表，升级后下拉框里能直接看到它。
         if let Some(position)=s.weather_position.clone().filter(|p|p.label==s.weather_city) {
             if !s.weather_saved.contains(&position) {s.weather_saved.insert(0,position);}
@@ -617,6 +637,13 @@ impl Settings {
                 ("notification_preview".into(),(self.notification_preview as u8).to_string()),
                 ("system_hud".into(), (self.system_hud as u8).to_string()),
                 ("bluetooth_notifications".into(), (self.bluetooth_notifications as u8).to_string()),
+                ("wireless_battery".into(), u8::from(self.wireless_battery).to_string()),
+                ("airpods_battery".into(), u8::from(self.airpods_battery).to_string()),
+                ("show_bluetooth".into(), u8::from(self.show_bluetooth).to_string()),
+                ("bluetooth_pinned".into(), serde_json::to_string(&self.bluetooth_pinned).unwrap_or_default()),
+                ("bluetooth_resident_style".into(), self.bluetooth_resident_style.to_string()),
+                ("bluetooth_resident_custom".into(), u8::from(self.bluetooth_resident_custom).to_string()),
+                ("bluetooth_battery_notifications".into(), u8::from(self.bluetooth_battery_notifications).to_string()),
                 ("notifications".into(), (self.notifications as u8).to_string()),
                 ("system_notify".into(), (self.system_notify as u8).to_string()),
                 ("sound".into(), (self.sound as u8).to_string()),

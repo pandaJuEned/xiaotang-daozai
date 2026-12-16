@@ -81,6 +81,9 @@ struct Shell {
     /// v0.5.4：蓝牙音频设备（后台线程推送）与音量回声的静默窗口。
     #[cfg(windows)]
     bt_rx: Option<daozai::bt::Service>,
+    #[cfg(windows)]
+    receiver_rx: Option<daozai::bt::Service>,
+    receivers: Vec<daozai::bt::Device>,
     bt: Vec<daozai::bt::Device>,
     bt_ready: bool,
     volume_quiet: PollClock,
@@ -301,6 +304,9 @@ impl Shell {
             autostart,
             #[cfg(windows)]
             bt_rx: None,
+            #[cfg(windows)]
+            receiver_rx: None,
+            receivers: Vec::new(),
             bt: Vec::new(),
             bt_ready: false,
             volume_quiet: PollClock::default(),
@@ -583,6 +589,7 @@ impl Shell {
                 #[cfg(not(windows))] {None}
             },
             bt: self.bt.clone(),
+            receivers: self.receivers.clone(),
             bt_ready: self.bt_ready,
             screen,
             backdrop,
@@ -775,7 +782,8 @@ impl eframe::App for Shell {
             } else {
                 self.backdrop=None;
             }
-            if self.app.settings.bluetooth_notifications {
+            let wireless = self.app.wireless_active();
+            if self.app.settings.bluetooth_notifications || wireless {
                 if self.bt_rx.is_none() {self.bt_rx=Some(daozai::bt::spawn());}
             } else {
                 self.bt_rx=None;
@@ -783,7 +791,18 @@ impl eframe::App for Shell {
                 self.bt_ready=false;
             }
             if let Some(service)=&self.bt_rx {
+                service.set_airpods_active(wireless && self.app.settings.airpods_battery);
                 while let Ok(found)=service.rx.try_recv(){ self.bt=found; self.bt_ready=true; }
+            }
+            if wireless {
+                let service = self.receiver_rx.get_or_insert_with(|| {
+                    let ctx = ctx.clone();
+                    daozai::bt::spawn_receivers(self.app.wireless_compat_store(), move || ctx.request_repaint())
+                });
+                while let Ok(found) = service.rx.try_recv() { self.receivers = found; }
+            } else {
+                self.receiver_rx = None;
+                self.receivers.clear();
             }
             let previous_pending=self.app.pending_messengers.clone();
             for event in self.messengers.poll_taskbar(ctx,&self.app.settings){match event{

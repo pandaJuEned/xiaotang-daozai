@@ -29,6 +29,8 @@ pub(crate) const MEMORY_INFO: usize = 15;
 pub(crate) const DISK_INFO: usize = 16;
 /// 温度槽：显示 ACPI 热区读数（如 71°C），无热区时退回显卡温度，同样固定排在末尾。
 pub(crate) const TEMPERATURE: usize = 17;
+/// 无线电量按实际读数占位，在所有固定状态槽后追加，避免影响已有的拖拽顺序。
+pub(crate) const BLUETOOTH: usize = 18;
 /// 天气徽标的基础槽宽；温度文字更长时由 `widen` 补足。
 pub(crate) const WEATHER_WIDTH: f32 = 38.0;
 /// 网速用简洁格式绘制（↓1.2M ↑300K），固定宽度足够，不撑宽岛体。
@@ -44,7 +46,7 @@ pub(crate) const MEMORY_INFO_WIDTH: f32 = 60.0;
 pub(crate) const DISK_INFO_WIDTH: f32 = 60.0;
 /// 温度槽显示「71°C」，固定宽度避免读数变化牵动布局。
 pub(crate) const TEMPERATURE_WIDTH: f32 = 52.0;
-const WIDTHS: [f32; 18] = [44.0,20.0,27.0,27.0,27.0,WEATHER_WIDTH,14.0,crate::focus_bar::WIDTH,20.0,32.0,NETSPEED_WIDTH,COURSE_WIDTH,CALENDAR_WIDTH,CPU_INFO_WIDTH,GPU_INFO_WIDTH,MEMORY_INFO_WIDTH,DISK_INFO_WIDTH,TEMPERATURE_WIDTH];
+const WIDTHS: [f32; 19] = [44.0,20.0,27.0,27.0,27.0,WEATHER_WIDTH,14.0,crate::focus_bar::WIDTH,20.0,32.0,NETSPEED_WIDTH,COURSE_WIDTH,CALENDAR_WIDTH,CPU_INFO_WIDTH,GPU_INFO_WIDTH,MEMORY_INFO_WIDTH,DISK_INFO_WIDTH,TEMPERATURE_WIDTH,0.0];
 
 /// 状态组件中固定排在末尾的槽位，顺序与设置页列表保持一致。
 pub(crate) const STATUS_TAIL_ORDER: [usize; 8] = [NETSPEED,COURSE,CALENDAR,CPU_INFO,GPU_INFO,MEMORY_INFO,DISK_INFO,TEMPERATURE];
@@ -151,6 +153,14 @@ impl Layout {
         Self {width:width.max(96.0),x,widths,quotas}
     }
     pub fn quota_slots(&self)->impl Iterator<Item=usize> { (0..self.quotas).map(quota_slot) }
+    pub fn append_wireless(&mut self, width: f32, limit: f32) {
+        let extra = width + 12.0;
+        if width <= 0.0 || self.width + extra > limit { return; }
+        for x in self.x.iter_mut().flatten() { *x -= extra / 2.0; }
+        self.width += extra;
+        self.widths[BLUETOOTH] = width;
+        self.x[BLUETOOTH] = Some((self.width - width) / 2.0 - 16.0);
+    }
     /// 把某个槽加宽 extra：其余槽对称让位并记入总宽。点数文字、时段时钟、天气温度共用。
     pub fn widen(&mut self,slot:usize,extra:f32){
         if extra<=0.0 {return;}
@@ -165,7 +175,7 @@ impl Layout {
         let original=self.x.clone();let mut cursor=-self.width/2.0+16.0;
         // 铃铛与状态组件末尾槽不参与用户排序，但必须随重排重新落位，避免与前面的槽重叠。
         // 末尾槽顺序取 STATUS_TAIL_ORDER，始终与设置页状态组件列表一致。
-        for slot in order.iter().copied().chain(std::iter::once(BELL)).chain(STATUS_TAIL_ORDER) {
+        for slot in order.iter().copied().chain(std::iter::once(BELL)).chain(STATUS_TAIL_ORDER).chain([BLUETOOTH]) {
             let slots:Vec<usize>=if slot==QUOTA{self.quota_slots().collect()}
                 else if slot==CLOCK&&self.x[WEATHER].is_some(){vec![CLOCK,WEATHER]}
                 else{vec![slot]};
@@ -221,6 +231,21 @@ impl Motion {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wireless_is_last_after_status_and_dynamic_quota_slots() {
+        let mut layout = Layout::with_net(true, 5, true, false, false, true, true, true, false);
+        let original = layout.width;
+        layout.append_wireless(82.0, original + 90.0);
+        assert_eq!(layout.width, original);
+        assert_eq!(layout.x[BLUETOOTH], None);
+        layout.append_wireless(82.0, original + 100.0);
+        layout.reorder(&DEFAULT_ORDER);
+        let left = layout.x[BLUETOOTH].unwrap() - 41.0;
+        for (slot, x) in layout.x.iter().enumerate() {
+            if slot != BLUETOOTH { assert!(x.is_none_or(|x| x + layout.widths[slot] / 2.0 <= left - 11.9)); }
+        }
+        assert_ne!(quota_slot(3), BLUETOOTH);
+    }
     #[test]
     fn netspeed_slot_sits_at_the_end_without_shifting_other_components() {
         use super::*;

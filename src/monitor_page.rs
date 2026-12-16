@@ -139,6 +139,11 @@ pub(crate) fn cpu_glyph(c: &Card, cx: f32, cy: f32, size: f32, color: Color32) {
 impl App {
     /// 系统监控页。`c.live` 为 false 时是设置页里的预览，不做交互。
     pub(crate) fn page_monitor(&mut self, c: &Card, env: &Env) {
+        #[cfg(windows)]
+        if self.wireless_open {
+            self.page_wireless(c, env);
+            return;
+        }
         // 流量历史已并入设置窗口的「系统监控」分组，岛上直接给一个入口。
         let history = c.hit(280.0, 6.0, 44.0, 22.0, "monitor-page-history")
             .on_hover_text("打开设置 → 系统监控 → 流量历史");
@@ -168,6 +173,8 @@ impl App {
             c.text(209.5, 96.0, "还没有监控数据", 13.0, W::Bold, theme::WHITE, H::Center);
             c.text(209.5, 116.0, "在「设置 → 系统监控」打开采集后这里会显示实时读数", 10.5, W::Regular, theme::GRAY, H::Center);
             if c.live {
+                #[cfg(windows)]
+                self.wireless_entry(c, 165.0, 168.0);
                 let (r, b) = crate::paint::capsule(c, 162.0, 134.0, 95.0, 24.0, "monitor-page-enable", theme::BTN, theme::BTN_HOVER);
                 b.text(209.5, 150.0, "去打开", 10.0, W::Semibold, theme::WHITE, H::Center);
                 if r.clicked() {
@@ -256,6 +263,8 @@ impl App {
             .line_segment([c.pos(LEFT, 122.0), c.pos(RIGHT, 122.0)], Stroke::new(1.0_f32, HAIR));
 
         /* ---------- 翻页：负载 / 网络 ---------- */
+        #[cfg(windows)]
+        self.wireless_entry(c, 120.0, 123.0);
         let load = self.monitor_page == 0;
         for (i, (label, target)) in [("负载", 0usize), ("网络", 1usize)].into_iter().enumerate() {
             // 从左到右：负载、网络；网络贴右边界。
