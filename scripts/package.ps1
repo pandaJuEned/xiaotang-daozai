@@ -1,4 +1,4 @@
-﻿param([switch]$SkipBuild, [string]$Executable, [string]$NsisCompiler, [string]$OutputDirectory)
+param([switch]$SkipBuild, [string]$Executable, [string]$NsisCompiler, [string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 Push-Location $projectRoot
@@ -8,13 +8,19 @@ try {
     # 用 CARGO_ENCODED_RUSTFLAGS（\x1f 分隔）避免路径里的空格被拆开；它会覆盖 .cargo/config.toml 的 rustflags，所以带上 crt-static。
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
     $env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'target-feature=+crt-static', "--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$projectRoot=daozai", '-C', 'link-arg=/PDBALTPATH:%_PDB%') -join [char]0x1f
+    $targetDirectory = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $projectRoot 'target' }
     if (-not $SkipBuild) {
         $env:CARGO_BUILD_JOBS = '1'
-        cargo +stable-x86_64-pc-windows-msvc build --locked --release --bin daozai --target x86_64-pc-windows-msvc
-        if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
+        $previousProbe = $env:DAOZAI_BUNDLED_CPU_PROBE
+        try {
+            $probeDir = Join-Path $targetDirectory 'x86_64-pc-windows-msvc\cpu-temperature-probe'
+            & (Join-Path $projectRoot 'tools\cpu-temperature-probe\publish.ps1') -OutputDirectory $probeDir
+            $env:DAOZAI_BUNDLED_CPU_PROBE = (Get-Item -LiteralPath (Join-Path $probeDir 'CpuTemperatureProbe.exe')).FullName
+            cargo +stable-x86_64-pc-windows-msvc build --locked --release --bin daozai --target x86_64-pc-windows-msvc
+            if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
+        } finally { $env:DAOZAI_BUNDLED_CPU_PROBE = $previousProbe }
     }
     if (-not $Executable) {
-        $targetDirectory = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $projectRoot 'target' }
         $Executable = Join-Path $targetDirectory 'x86_64-pc-windows-msvc\release\daozai.exe'
     }
     $binary = Get-Item -LiteralPath $Executable

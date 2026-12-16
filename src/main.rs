@@ -147,7 +147,7 @@ impl Shell {
                 self.monitor=if on {
                     Some(daozai::monitor::Service::start(ctx.clone(),self.app.monitor_cfg.clone(),self.app.settings.elevated_sensors))
                 } else { None };
-                if !on {self.monitor_state=None;}
+                if !on {self.monitor_state=None;self.app.monitor_last=None;}
             }
         }
         let mail_on=self.app.module_on(app::MAIL_PAGE);
@@ -880,8 +880,14 @@ impl eframe::App for Shell {
             }
         }
         // ---- 系统监控 / 课表 / 生活快照：与平台无关，两个平台都要消费 ----
+        #[cfg(windows)]
+        self.app.update_sensor_state(ctx,self.monitor.is_some());
         if let Some(service)=&self.monitor {
-            while let Some(snapshot)=service.try_recv(){
+            loop {
+                #[cfg(windows)]
+                let Some(snapshot)=self.app.receive_performance(service,!self.hidden) else{break;};
+                #[cfg(not(windows))]
+                let Some(snapshot)=service.try_recv() else{break;};
                 // 仪表盘六列概览与折线共用一个时间轴，按快照到达顺序入库。
                 self.app.monitor_trend.push(daozai::monitor::TrendSample{
                     at: chrono::Local::now().timestamp(),
@@ -1339,6 +1345,7 @@ impl eframe::App for Shell {
                     // 配置已由设置页写盘；这里只让旧服务退出，下一帧 reconcile_modules 用新配置重建。
                     self.monitor=None;
                     self.monitor_state=None;
+                    self.app.monitor_last=None;
                 },
                 Cmd::NosReconfigure => {
                     // 配置已由设置页写盘；这里只让旧服务退出，下一帧 reconcile_modules 用新配置重建。

@@ -94,12 +94,7 @@ impl App {
         };
         c.text(label_x, 70.0, state, 14.0, W::Semibold, theme::WHITE, H::Left);
         let freq = m.cpu_mhz.map(|v| format!("{:.2} GHz", v as f32 / 1000.0)).unwrap_or_else(|| "频率 --".into());
-        // 没有 ACPI 热区时退回显卡温度，并标上 GPU，避免看起来像机身温度。
-        let temperature = m
-            .temperature_c
-            .map(|v| format!("{v:.0}°C"))
-            .or_else(|| m.gpu.temp_c.map(|v| format!("GPU {v:.0}°C")))
-            .unwrap_or_else(|| "温度 --".into());
+        let temperature = m.temperature_summary().0;
         c.text(label_x, 89.0, &format!("{freq} · {temperature}"), 11.5, W::Regular, soft, H::Left);
 
         // 底部一行：网速 / 内存 / GPU / 磁盘，半透明底衬上以细线分隔。
@@ -166,6 +161,8 @@ impl App {
             ui.add_space(3.0);
             ui.small("250–60000 毫秒；修改任意配置后采集服务会在下一帧重启。");
         });
+        #[cfg(windows)]
+        self.performance_settings(ui);
         settings_label(ui, "网卡");
         settings_card(ui, |ui| {
             let selected = self.monitor_cfg.interface_index;

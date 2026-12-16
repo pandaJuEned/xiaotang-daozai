@@ -8607,6 +8607,31 @@ fn system_monitor_page_shows_machine_temperature(){
     }
     assert!(!h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text().contains("热区 2"))),"不应新增热区格");
 }
+#[cfg(windows)]
+#[test]
+fn performance_tabs_and_back_stay_inside_the_existing_monitor_page() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h = H::new();
+    h.monitor = Some(crate::monitor::MonitorSnapshot{
+        cpu_percent:Some(18.0), cpu_temp_c:Some(62.), cpu_watts:Some(24.5), temperature_c:Some(51.),
+        mem_used_bytes:12<<30, mem_total_bytes:32<<30, gpu_percent:Some(31.),
+        disk_percent:Some(19.), today_down_bytes:128<<20, ..Default::default()
+    });
+    h.app.show_page(crate::app::MONITOR_PAGE);
+    for _ in 0..60 { h.frame(vec![]); }
+    let shows = |h:&H,text:&str|h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==text));
+    assert!(shows(&h,"CPU 62°C"));
+    h.click_text("性能详情  ›");
+    h.frame(vec![]);
+    for (tab,heading) in [("CPU","CPU 占用最高的程序"),("显卡","显卡引擎"),("内存","占用内存最多的程序"),("磁盘","程序读写速率（含非磁盘 I/O）"),("网络","今日流量")] {
+        h.click_text(tab);
+        h.frame(vec![]);
+        assert_eq!(h.app.page(),crate::app::MONITOR_PAGE);
+        assert!(shows(&h,heading),"未进入 {tab} 明细");
+    }
+    h.click_text("返回总览");h.frame(vec![]);
+    assert!(shows(&h,"流量历史") && shows(&h,"CPU 62°C"));
+}
 #[test]
 fn resident_bar_shows_the_refill_time_only_when_quota_is_low(){
     use crate::quota::{Event,Snapshot,Window};
@@ -8834,4 +8859,3 @@ fn monitor_page_keeps_full_power_line_for_laptops(){
     assert!(line.contains("电池96%"),"笔记本仍应显示电量：{line}");
     assert!(line.contains("充 25.0W"),"笔记本仍应显示充电功率：{line}");
 }
-

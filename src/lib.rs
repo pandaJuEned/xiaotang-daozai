@@ -67,6 +67,8 @@ mod monitor_page;
 mod monitor_ui;
 mod monitor_widget;
 #[cfg(windows)]
+mod performance;
+#[cfg(windows)]
 mod monitor_gpu;
 #[cfg(windows)]
 mod monitor_wmi;

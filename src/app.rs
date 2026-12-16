@@ -705,6 +705,8 @@ pub struct App {
     pub monitor_history: Option<crate::monitor::HistoryStore>,
     /// 仪表盘底部历史：每秒一条，供六列概览与折线使用。
     pub monitor_trend: crate::monitor::Trend,
+    #[cfg(windows)]
+    pub(crate) performance: crate::performance::Panel,
     /// WebDAV 音乐的连接与浏览状态。
     pub webdav: crate::webdav_ui::Ui,
     /// 上次落盘的 WebDAV 配置，用来判断是否需要再写。
@@ -1055,6 +1057,7 @@ impl App {
             monitor_cfg: crate::monitor::MonitorConfig::load(), monitor_open: false, remote_monitor_open: false,
             monitor_interfaces: Vec::new(), monitor_history: None,
             monitor_trend: Default::default(), monitor_last: None,
+            #[cfg(windows)] performance: Default::default(),
             webdav: Default::default(), webdav_saved: crate::webdav::Config::load(),
             monitor_pinned: true, monitor_click: false, monitor_menu: false,
             monitor_page: 0,

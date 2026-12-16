@@ -558,6 +558,8 @@ impl ThresholdWatcher {
 #[serde(default)]
 pub struct MonitorConfig {
     pub enabled: bool,
+    /// 读取本机 CPU 温度与功耗。启动 PawnIO 采集器仍需单独确认。
+    pub cpu_sensors: bool,
     pub interval_ms: u64,
     /// 0 = 统计全部活动网卡；非 0 = 只统计该 InterfaceIndex（P4 多网卡选择）。
     pub interface_index: u32,
@@ -569,6 +571,7 @@ impl Default for MonitorConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            cpu_sensors: true,
             interval_ms: 1000,
             interface_index: 0,
             display: DisplayConfig::default(),
@@ -687,6 +690,9 @@ pub struct MonitorSnapshot {
     pub gpu_percent: Option<f32>,
     pub disk_percent: Option<f32>,
     pub cpu_mhz: Option<u32>,
+    /// 来自 PawnIO 的封装温度或 Core Temp 的核心温度，与 ACPI 热区分开。
+    pub cpu_temp_c: Option<f32>,
+    pub cpu_watts: Option<f32>,
     /// 最热热区温度（摄氏度）；系统未提供读数时为 None。
     pub temperature_c: Option<f32>,
     /// 全部可读取的热区，按温度从高到低排列；空位为 None。
@@ -712,18 +718,29 @@ impl MonitorSnapshot {
         self.today_down_bytes.saturating_add(self.today_up_bytes)
     }
 
-    /// 全部温度源里最高的一个（热区 / 显卡）。
-    /// 桌面平台通常没有 ACPI 热区，此时它就是显卡温度。
+    /// 全部温度源里最高的一个（CPU、热区、显卡）。
     pub fn hottest_temp(&self) -> Option<f32> {
         let zones = self.temperature_sensors.iter().flatten().filter_map(|s| s.celsius);
         self.temperature_c
             .into_iter()
             .chain(zones)
+            .chain(self.cpu_temp_c)
             .chain(self.gpu.temp_c)
             .filter(|v| v.is_finite())
             .fold(None, |acc: Option<f32>, v| Some(acc.map_or(v, |a| a.max(v))))
     }
 
+    pub(crate) fn temperature_summary(&self) -> (String, Option<f32>) {
+        if let Some(cpu) = self.cpu_temp_c {
+            (format!("CPU {cpu:.0}°C"), Some(cpu))
+        } else if let Some(zone) = self.temperature_c {
+            (format!("机身 {zone:.0}°C"), Some(zone))
+        } else if let Some(gpu) = self.gpu.temp_c {
+            (format!("GPU {gpu:.0}°C"), Some(gpu))
+        } else {
+            ("温度 --".to_owned(), None)
+        }
+    }
 }
 
 /// 占用率迷你图的固定长度环形缓冲（P5）。纯逻辑、平台无关，值统一夹到 0..100。

@@ -142,12 +142,9 @@ impl CpuTimes {
     /// `kernel` 已包含 `idle`，因此 busy = (kernel + user) - idle。
     /// 计数器倒退或间隔内总时间为 0 时返回 None，避免除零与负数。
     pub fn percent_since(prev: &Self, cur: &Self) -> Option<f32> {
-        let total_prev = prev.kernel.saturating_add(prev.user);
-        let total_cur = cur.kernel.saturating_add(cur.user);
-        let delta_total = total_cur.checked_sub(total_prev)?;
-        let delta_busy = total_cur
-            .saturating_sub(cur.idle)
-            .checked_sub(total_prev.saturating_sub(prev.idle))?;
+        let delta_total = cur.kernel.checked_sub(prev.kernel)?
+            .checked_add(cur.user.checked_sub(prev.user)?)?;
+        let delta_busy = delta_total.checked_sub(cur.idle.checked_sub(prev.idle)?)?;
         if delta_total == 0 {
             return None;
         }
@@ -451,6 +448,10 @@ pub struct PdhCounters {
 
 impl PdhCounters {
     pub fn new() -> Self {
+        Self::open(true)
+    }
+
+    fn open(fallback_gpu: bool) -> Self {
         unsafe {
             let mut query: isize = 0;
             if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 {
@@ -464,7 +465,7 @@ impl PdhCounters {
                     None
                 }
             };
-            let gpu = add(w!("\\GPU Engine(*)\\Utilization Percentage"));
+            let gpu = if fallback_gpu { add(w!("\\GPU Engine(*)\\Utilization Percentage")) } else { None };
             let disk = add(w!("\\PhysicalDisk(_Total)\\% Idle Time"));
             let read = add(w!("\\PhysicalDisk(_Total)\\Disk Read Bytes/sec"));
             let write = add(w!("\\PhysicalDisk(_Total)\\Disk Write Bytes/sec"));
@@ -668,7 +669,8 @@ pub fn probe() -> String {
 /// 后台采样服务。丢弃即停线程（模块开关关闭时 `reconcile_modules` 会把它置 None）。
 /// 告警走独立通道，不塞进 `MonitorSnapshot`（后者要保持 Copy）。
 pub struct Service {
-    rx: Receiver<MonitorSnapshot>,
+    rx: Receiver<(MonitorSnapshot, crate::performance::Reading)>,
+    detail: Arc<AtomicBool>,
     alerts: Receiver<String>,
     stop: Arc<AtomicBool>,
 }
@@ -679,13 +681,20 @@ impl Service {
         let (alert_tx, alerts) = mpsc::sync_channel(4);
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
+        let detail = Arc::new(AtomicBool::new(false));
+        let request = Arc::clone(&detail);
         // Lane 上限 2 允许旧线程退出与新实例交接。
         let _ = crate::resources::SYSTEM_MONITOR
-            .spawn(move || run(ctx, cfg, elevated_sensors, tx, alert_tx, flag));
-        Self { rx, alerts, stop }
+            .spawn(move || run(ctx, cfg, elevated_sensors, tx, alert_tx, flag, request));
+        Self { rx, alerts, stop, detail }
     }
 
     pub fn try_recv(&self) -> Option<MonitorSnapshot> {
+        self.rx.try_recv().ok().map(|(snapshot, _)| snapshot)
+    }
+
+    pub(crate) fn try_frame(&self, detail: bool) -> Option<(MonitorSnapshot, crate::performance::Reading)> {
+        self.detail.store(detail, Ordering::Relaxed);
         self.rx.try_recv().ok()
     }
 
@@ -705,9 +714,10 @@ fn run(
     ctx: Context,
     cfg: MonitorConfig,
     elevated_sensors: bool,
-    tx: SyncSender<MonitorSnapshot>,
+    tx: SyncSender<(MonitorSnapshot, crate::performance::Reading)>,
     alert_tx: SyncSender<String>,
     stop: Arc<AtomicBool>,
+    detail: Arc<AtomicBool>,
 ) {
     let interval = cfg.interval();
     let mut rate = RateCalculator::new();
@@ -721,8 +731,9 @@ fn run(
     let mut alerts: Vec<Alert> = Vec::new();
     let mut last = MonitorSnapshot::default();
     // P5：PDH 查询句柄与 WinRT 套间绑在采样线程内，随线程一起创建/释放。
-    let pdh = PdhCounters::new();
     let _winrt = WinRtApartment::enter();
+    let mut performance = crate::performance::Sampler::default();
+    let mut pdh = None;
     let mut power_tracker = PowerTracker::default();
     // 显卡（NVML）是零提权通道，打不开时整段退化为 None。
     let gpu = crate::monitor_gpu::GpuReader::open();
@@ -752,12 +763,17 @@ fn run(
         });
         cpu_last = cpu;
         let (used, total) = read_memory().unwrap_or((0, 0));
-        let hardware = pdh.sample();
+        let mut reading = performance.sample(now, detail.load(Ordering::Relaxed), cfg.cpu_sensors);
+        let fallback_gpu = reading.gpu_name.is_empty();
+        // 没有可用的 DXGI 适配器时，才订阅旧的全局 GPU 计数器。
+        if !matches!(&pdh, Some((fallback, _)) if *fallback == fallback_gpu) {
+            pdh = Some((fallback_gpu, PdhCounters::open(fallback_gpu)));
+        }
+        let hardware = pdh.as_ref().unwrap().1.sample();
         let mut power = power_tracker.step(now, read_power());
         power.ac_power_w = hardware.ac_power_w;
 
-        // 显卡每秒都读：NVML 调用是内存级的，比一次 PDH 采集还便宜。
-        let gpu_info = gpu.as_ref().map(|reader| reader.sample()).unwrap_or_default();
+        let gpu_info = reading.gpu_info(gpu.as_ref());
         // 提权助手的读数落在一个 JSON 文件里，5 秒读一次即可。
         if elevated_sensors
             && elevated_at.map_or(true, |at| now.duration_since(at) >= Duration::from_secs(5))
@@ -802,9 +818,11 @@ fn run(
             mem_total_bytes: total,
             today_down_bytes: day.map(|d| d.down_bytes).unwrap_or(0),
             today_up_bytes: day.map(|d| d.up_bytes).unwrap_or(0),
-            gpu_percent: hardware.gpu_percent,
+            gpu_percent: reading.gpu.or(hardware.gpu_percent),
             disk_percent: hardware.disk_percent,
             cpu_mhz: hardware.cpu_mhz,
+            cpu_temp_c: reading.cpu_temp,
+            cpu_watts: reading.cpu_watts,
             temperature_c,
             temperature_sensors: sensors,
             power,
@@ -837,7 +855,7 @@ fn run(
             probe_at = now;
             alerts.clear();
         }
-        if tx.try_send(snap).is_ok() {
+        if tx.try_send((snap, reading)).is_ok() {
             ctx.request_repaint();
         }
         last = snap;
@@ -887,6 +905,8 @@ mod tests {
             user: 50,
         };
         assert_eq!(CpuTimes::percent_since(&prev, &rollback), None);
+        assert_eq!(CpuTimes::percent_since(&prev, &CpuTimes { idle:99, kernel:210, user:80 }),None);
+        assert_eq!(CpuTimes::percent_since(&prev, &CpuTimes { idle:150, kernel:210, user:80 }),None);
         assert_eq!(CpuTimes::percent_since(&prev, &prev), None);
     }
 

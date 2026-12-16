@@ -115,6 +115,8 @@ fn run(
             gpu_percent: None,
             disk_percent: disk.percent(),
             cpu_mhz: read_cpu_mhz(),
+            cpu_temp_c: None,
+            cpu_watts: None,
             temperature_c: None,
             temperature_sensors: [None; crate::monitor::MAX_TEMPERATURE_SENSORS],
             power,

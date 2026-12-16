@@ -139,6 +139,10 @@ pub(crate) fn cpu_glyph(c: &Card, cx: f32, cy: f32, size: f32, color: Color32) {
 impl App {
     /// 系统监控页。`c.live` 为 false 时是设置页里的预览，不做交互。
     pub(crate) fn page_monitor(&mut self, c: &Card, env: &Env) {
+        #[cfg(windows)]
+        if let Some(snapshot) = env.monitor {
+            if self.performance.draw(c, &snapshot) { return; }
+        }
         // 流量历史已并入设置窗口的「系统监控」分组，岛上直接给一个入口。
         let history = c.hit(280.0, 6.0, 44.0, 22.0, "monitor-page-history")
             .on_hover_text("打开设置 → 系统监控 → 流量历史");
@@ -191,14 +195,8 @@ impl App {
             .unwrap_or_default();
         c.text(LEFT, 90.0, &format!("{state}{freq}"), 9.5, W::Semibold, theme::GRAY, H::Left);
         // 温度和机器名分两行：温度强调显示，机器名独占下一行，长名字截断在左栏内。
-        // 桌面平台没有 ACPI 热区，此时退回显卡温度并加 `GPU` 前缀，避免把显卡温度当成机身温度。
-        let (temperature, color) = match m.temperature_c {
-            Some(v) => (format!("{v:.0}°C"), load_color(v)),
-            None => match m.gpu.temp_c {
-                Some(v) => (format!("GPU {v:.0}°C"), load_color(v)),
-                None => ("温度 --".to_string(), theme::DIM),
-            },
-        };
+        let (temperature, degrees) = m.temperature_summary();
+        let color = degrees.map(load_color).unwrap_or(theme::DIM);
         c.text(LEFT, 104.0, &temperature, 10.5, W::Bold, color, H::Left);
         let machine = c.fit(&crate::monitor::machine_name(), 8.5, W::Regular, CELL_X[0] - LEFT - 2.0);
         c.text(LEFT, 116.0, &machine, 8.5, W::Regular, theme::DIM, H::Left);

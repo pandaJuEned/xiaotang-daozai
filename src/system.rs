@@ -765,7 +765,7 @@ pub(crate) fn avoidance_windows()->std::result::Result<Vec<crate::avoidance::Can
     Ok(items)
 }
 
-fn executable_description(path:&str)->Option<String> {
+pub(crate) fn executable_description(path:&str)->Option<String> {
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW,GetFileVersionInfoW,VerQueryValueW};
     let path:Vec<u16>=path.encode_utf16().chain(Some(0)).collect();

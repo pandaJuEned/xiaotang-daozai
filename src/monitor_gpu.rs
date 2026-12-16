@@ -49,7 +49,8 @@ pub struct GpuReader {
     clock: Option<FnClock>,
     memory: Option<FnMem>,
     device: *mut c_void,
-    /// 显卡名（只在诊断日志里用）。
+    /// 仅一张 NVIDIA 卡时可用名称与系统适配器匹配。
+    pub single_card: bool,
     pub name: String,
 }
 
@@ -109,6 +110,7 @@ impl GpuReader {
                     clock: symbol(module, s!("nvmlDeviceGetClockInfo")),
                     memory: symbol(module, s!("nvmlDeviceGetMemoryInfo")),
                     device,
+                    single_card: total == 1,
                     name,
                 });
             }
