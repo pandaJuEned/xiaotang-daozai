@@ -5,14 +5,16 @@
 
 所有数字来自 2026-11-18 在开发机（ASUS 桌面主板 / Ryzen 5 3600X / RTX 5060 Ti / Windows 11 25H2 26200）上的实测。
 
-## 已接入（全部零提权）
+## 当前采集来源
 
 | 指标 | 数据源 | 代码位置 | 备注 |
 |---|---|---|---|
 | CPU 占用 / 内存 | `GetSystemTimes`、`GlobalMemoryStatusEx` | `monitor_win.rs` | 无外部依赖 |
 | 网速 | `GetIfTable2`（64 位计数器） | `monitor_win.rs` | 修掉了 32 位回绕 |
-| GPU 占用 / 磁盘占用 / CPU 频率 | PDH 计数器 | `monitor_win.rs` | `\GPU Engine`、`\PhysicalDisk`、`CallNtPowerInformation` |
-| 显卡温度 / 功耗 / 上限 / 风扇 / 核心频率 / 显存 | NVML（`System32\nvml.dll`，随 NVIDIA 驱动安装） | `monitor_gpu.rs` | 与任务管理器 GPU 页同源；非 N 卡静默退化为 `--` |
+| GPU 占用与引擎 | DXGI、PDH、D3DKMT | `performance/windows.rs` | 按适配器和引擎汇总各进程占用，取最忙引擎 |
+| 磁盘占用 / CPU 频率 | PDH、Windows 电源 API | `monitor_win.rs` | `PhysicalDisk`、`CallNtPowerInformation` |
+| 显卡温度、功耗、显存 | Windows 驱动、NVML、采集器 | `performance/windows.rs`、`monitor_gpu.rs` | 仅合并同一适配器的读数 |
+| CPU 温度、功耗 | PawnIO 或运行中的 Core Temp | `performance/windows/` | 启动 PawnIO 助手时需要确认 Windows 授权 |
 | ACPI 热区温度 | PDH `\Thermal Zone Information(*)\High Precision Temperature` | `monitor_win.rs` | 桌面主板通常是 0 个热区 |
 | ACPI 热区（提权助手补充） | WMI `root\WMI:MSAcpi_ThermalZoneTemperature` | `monitor_wmi.rs` + `monitor_elevated.rs` | 设置里「深度传感器」开关，默认关 |
 | 电池 / 交流状态 / 充放电功率 | WinRT 电池报告 + `GetSystemPowerStatus` | `monitor_win.rs` | 桌面无电池时全为 `--` |
@@ -67,19 +69,8 @@
 盘温按 30~60 秒采一次即可，折算到单核平均约 **0.15%~0.3%**，资源上两条路都能接受；
 真正的差别是 **MI 只能补盘温，HWiNFO 能补 CPU 温度/功率/风扇**。
 
-## 未接入：CPU 温度与功耗
+## CPU 封装温度和功耗
 
-- ACPI 热区：本机 `typeperf "\Thermal Zone Information(*)\High Precision Temperature"` 报"没有有效计数器"，
-  `MSAcpi_ThermalZoneTemperature` 报"不支持"——桌面主板一个热区都没有，提权也没有用。
-- AMD Zen 的 Tctl/Tdie 在 SMU 寄存器里，读它必须走 MSR/SMN，也就是**必须加载签名内核驱动**。
-  这就是 TrafficMonitor 依赖 LibreHardwareMonitor + 驱动、并在 1.86 版把温度功能移出主程序改插件的原因。
-- 结论：不引入内核驱动的前提下，这台机器拿不到 CPU 温度。
+主程序优先使用本次启动的 [独立采集器](../tools/cpu-temperature-probe/README.md) 发布的有效结果。Intel 优先读取 CPU Package，AMD 优先读取 Tdie。采集器不会安装驱动，只有用户点击启动并确认 Windows 授权后才会运行。CPU 样本超过 4 秒即失效，功耗缺样时短暂保留最近的有效值。
 
-## 暂不实施的理由与触发条件
-
-1. 盘温对一个桌面监控是"有更好、没有也能用"，而两条路都要付额外复杂度（MI 的 FFI 风险，或 HWiNFO 的外部依赖 + 12 小时坑）。
-2. CPU 温度才是这台机器真正的缺口，但唯一可行路径是引入第三方驱动（HWiNFO / LibreHardwareMonitor），
-   与"不为读数引入提权/驱动"的既有取舍冲突，需要单独评估。
-
-**重启这个话题的条件**：明确要 CPU 温度或分器件功率。届时优先做"HWiNFO 共享内存优先、MI 兜底盘温"的组合，
-采样节奏按 GPU 1 秒、共享内存 2 秒、MI 盘温 30~60 秒。
+未启动助手或读数不可用时，岛仔尝试读取 Core Temp 的共享内存，显示最高核心温度。ACPI 热区单独保留为机身读数。多显卡情况下，无法匹配设备的功耗留空。进程排行仅在本机详情页按需统计，退出详情后停止采样。

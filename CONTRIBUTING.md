@@ -20,6 +20,21 @@ cargo run --locked --bin daozai
 
 常规测试使用合成数据。带 `#[ignore]` 的真实账号测试或截图导出测试须按需要显式运行；不要在公共 CI 中连接私人账号。
 
+### 构建带硬件助手的 Windows 版
+
+普通 Cargo 构建可使用系统读数。需要内嵌两个独立助手时，请准备 .NET SDK 10.0.301 和 64 位 Python 3.12。打包脚本会构建两个助手，也可在项目根目录单独构建带助手的主程序。
+
+```powershell
+$target = Join-Path (Get-Location) 'target\x86_64-pc-windows-msvc'
+& .\tools\cpu-temperature-probe\publish.ps1 -OutputDirectory (Join-Path $target 'cpu-temperature-probe')
+& .\vendor\halo-battery\build.ps1 -OutputDirectory (Join-Path $target 'halo-battery')
+$env:DAOZAI_BUNDLED_CPU_PROBE = (Resolve-Path (Join-Path $target 'cpu-temperature-probe\CpuTemperatureProbe.exe')).Path
+$env:DAOZAI_BUNDLED_HALO = (Resolve-Path (Join-Path $target 'halo-battery\dist\daozai-halo.exe')).Path
+cargo build --locked --release --bin daozai --target x86_64-pc-windows-msvc
+```
+
+Python 启动器找不到 3.12 时，可先将 `pythonLocation` 环境变量设为对应解释器所在目录。助手编译不需要安装 PawnIO 或打开设备采集。
+
 ## 代码导航
 
 | 目录／文件 | 内容 |
