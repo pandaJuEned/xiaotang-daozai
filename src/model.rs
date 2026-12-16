@@ -418,22 +418,11 @@ pub struct Settings {
     pub sync_enabled: bool,
     /// 提醒主设备：只有这台响铃；留空时取最近活跃的设备。
     pub sync_primary_device: String,
-    /// 本地服务模式：NOS Web 端由岛仔拉起/停止，而不是连一台现成的服务器。
-    pub nos_server_enabled: bool,
-    /// 岛仔启动时自动拉起本地 NOS Web 服务。
-    pub nos_server_auto_start: bool,
-    /// NOS 仓库里的 `web/` 目录（其下应有 `app/main.py`）。
-    pub nos_server_dir: String,
-    /// Python 可执行文件路径；留空时优先用 web 目录下的 venv。
-    pub nos_server_python: String,
-    /// uvicorn 监听地址，默认 127.0.0.1（只对本机开放）。
-    pub nos_server_host: String,
-    pub nos_server_port: u16,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true; 11], page_order: [0,1,2,3,4,5,6,7,8,9,10], show_battery: true, show_net_speed: false, show_course: false, show_quota: true, show_calendar_status: false, show_cpu: false, show_gpu: false, show_memory: false, show_disk: false, show_temperature: true, show_remote_monitor: false, elevated_sensors: false, quota_reset_notice: true, clock_12h: false, clock_period: 0, clock_seconds: false, show_clock: true, resident_date: ResidentDate::Off, show_weather: true, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, avoid_top_bar: true, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code: true, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new(), nos_enabled: false, nos_base_url: String::new(), sync_enabled: false, sync_primary_device: String::new(), nos_server_enabled: false, nos_server_auto_start: false, nos_server_dir: String::new(), nos_server_python: String::new(), nos_server_host: crate::nos_server::DEFAULT_HOST.into(), nos_server_port: crate::nos_server::DEFAULT_PORT }
+        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true; 11], page_order: [0,1,2,3,4,5,6,7,8,9,10], show_battery: true, show_net_speed: false, show_course: false, show_quota: true, show_calendar_status: false, show_cpu: false, show_gpu: false, show_memory: false, show_disk: false, show_temperature: true, show_remote_monitor: false, elevated_sensors: false, quota_reset_notice: true, clock_12h: false, clock_period: 0, clock_seconds: false, show_clock: true, resident_date: ResidentDate::Off, show_weather: true, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, avoid_top_bar: true, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code: true, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new(), nos_enabled: false, nos_base_url: String::new(), sync_enabled: false, sync_primary_device: String::new() }
     }
 }
 
@@ -594,15 +583,6 @@ impl Settings {
                 "nos_base_url" => s.nos_base_url = v.trim().chars().filter(|c| !c.is_control()).take(300).collect(),
                 "sync_enabled" => s.sync_enabled = v == "1",
                 "sync_primary_device" => s.sync_primary_device = v.trim().chars().filter(|c| !c.is_control()).take(80).collect(),
-                "nos_server_enabled" => s.nos_server_enabled = v == "1",
-                "nos_server_auto_start" => s.nos_server_auto_start = v == "1",
-                "nos_server_dir" => s.nos_server_dir = v.trim().chars().filter(|c| !c.is_control()).take(300).collect(),
-                "nos_server_python" => s.nos_server_python = v.trim().chars().filter(|c| !c.is_control()).take(300).collect(),
-                "nos_server_host" => s.nos_server_host = v.trim().chars().filter(|c| !c.is_control()).take(100).collect(),
-                "nos_server_port" => {
-                    let port=v.parse::<u16>().unwrap_or(crate::nos_server::DEFAULT_PORT);
-                    s.nos_server_port=if port==0 {crate::nos_server::DEFAULT_PORT} else {port};
-                },
                 _ => {}
             }
         }
@@ -702,12 +682,6 @@ impl Settings {
                 ("nos_base_url".into(), self.nos_base_url.clone()),
                 ("sync_enabled".into(), (self.sync_enabled as u8).to_string()),
                 ("sync_primary_device".into(), self.sync_primary_device.clone()),
-                ("nos_server_enabled".into(), (self.nos_server_enabled as u8).to_string()),
-                ("nos_server_auto_start".into(), (self.nos_server_auto_start as u8).to_string()),
-                ("nos_server_dir".into(), self.nos_server_dir.clone()),
-                ("nos_server_python".into(), self.nos_server_python.clone()),
-                ("nos_server_host".into(), self.nos_server_host.clone()),
-                ("nos_server_port".into(), self.nos_server_port.to_string()),
             ],
         );
     }

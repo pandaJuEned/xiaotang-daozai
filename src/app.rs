@@ -231,18 +231,6 @@ pub enum Cmd {
     NosLifeWrite(crate::nos_life::Write),
     /// 测试课表服务器连接（令牌只在内存里传给工作线程）。
     NosTest(String, String),
-    /// 启动本机 NOS Web 服务（独立 uvicorn 进程）。
-    NosServerStart,
-    /// 停止本机 NOS Web 服务；外部遗留进程按 PID 记录一并停止。
-    NosServerStop,
-    /// 先停再起，用于改了目录 / 端口 / 令牌之后生效。
-    NosServerRestart,
-    /// 自动探测本机 NOS Web 目录。
-    NosServerDetect,
-    /// 用默认浏览器打开 NOS Web 页面。
-    NosServerOpenWeb,
-    /// 打开本次服务的日志文件。
-    NosServerOpenLog,
     /// 同步配置已修改：外壳在下一帧重建同步服务。
     SyncReconfigure,
     /// 立即同步一次（重建服务，游标与 outbox 保留）。
@@ -935,10 +923,6 @@ pub struct App {
     pub(crate) nos_semester: String,
     /// 课表最近一次错误（设置页显示）。
     pub nos_error: Option<String>,
-    /// 本地 NOS Web 服务的最近一次探测结果（外壳每几秒后台刷新一次）。
-    pub nos_server_status: crate::nos_server::Status,
-    /// 本地服务的操作结果；设置页直接显示，避免只弹气泡让用户以为没反应。
-    pub nos_server_note: Option<String>,
     /// 课表设置页「连接」输入框的草稿。egui 输入框必须跨帧持有同一个可变缓冲；
     /// 每帧从设置/凭据管理器重建会让刚输入的文字立刻消失。
     pub(crate) nos_url_draft: Option<String>,
@@ -1112,8 +1096,6 @@ impl App {
             life_edit_error: None,
             nos_semester: String::new(),
             nos_error: None,
-            nos_server_status: crate::nos_server::Status::default(),
-            nos_server_note: None,
             nos_url_draft: None,
             nos_token_draft: None,
             sync: crate::sync::Snapshot::default(),
@@ -1359,11 +1341,6 @@ impl App {
         else {known.len()==self.calendar.feeds.len() && known.iter().zip(&self.calendar.feeds).all(|(known,feed)|*known==feed.config)}
     }
 
-    /// 本地服务自动改写了课表地址后调用：设置页下次绘制时重新载入地址草稿。
-    pub fn reset_nos_url_draft(&mut self) {
-        self.nos_url_draft = None;
-    }
-
     /// 课表配置：地址来自设置，令牌来自系统凭据库。
     /// 令牌取不到时返回空串（模块视为未配置，不留空转的线程）。
     pub fn nos_config(&self) -> crate::nos::Config {
@@ -1592,19 +1569,6 @@ impl App {
             token: crate::sync::secrets::load().unwrap_or_default(),
             device_id: self.sync_device.id.clone(),
             device_name: crate::sync::display_name(&self.sync_device),
-        }
-    }
-
-    /// 本地 NOS Web 服务的启动配置。令牌与 `nos_config()` 共用同一份凭据，
-    /// 这样「启动服务」与「课表拉取」天然对齐，不会出现服务端和客户端令牌不一致。
-    pub fn nos_server_config(&self) -> crate::nos_server::Config {
-        crate::nos_server::Config {
-            work_dir: self.settings.nos_server_dir.trim().to_string(),
-            python: self.settings.nos_server_python.trim().to_string(),
-            host: self.settings.nos_server_host.trim().to_string(),
-            port: self.settings.nos_server_port,
-            token: crate::nos::secrets::load().unwrap_or_default(),
-            log_dir: crate::model::config_dir(),
         }
     }
 

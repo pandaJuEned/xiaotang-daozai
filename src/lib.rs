@@ -12,7 +12,6 @@ pub mod poll_clock;
 pub mod secret_cache;
 pub mod remote_pages;
 pub mod resources;
-pub mod nos_server;
 pub mod anim;
 pub mod app;
 pub mod messenger;

@@ -425,15 +425,6 @@ impl State {
 
 // ---------------------------------------------------------------- 凭据
 
-/// 生成 32 字节随机十六进制令牌（64 字符），供本地服务模式自动配置使用。
-fn generate_token() -> Result<String, String> {
-    use ring::rand::{SecureRandom, SystemRandom};
-    let mut bytes = [0u8; 32];
-    SystemRandom::new().fill(&mut bytes)
-        .map_err(|_| "无法生成随机令牌".to_string())?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
-}
-
 /// 凭据只进系统凭据库（Windows 凭据管理器 / macOS 钥匙串）；配置文件里只有服务器地址，不落盘令牌。
 #[cfg(any(windows, target_os = "macos"))]
 pub mod secrets {
@@ -446,7 +437,7 @@ pub mod secrets {
     /// 凭据库里的服务名。
     ///
     /// 测试用独立条目：`delete()` 会真的删凭据，若和正式条目同名，跑一次测试就把用户
-    /// 正在用的 NOS 令牌清掉了（表现为日程拉取突然 401、本地服务令牌对不上）。
+    /// 正在用的 NOS 令牌清掉了，导致日程拉取突然返回 401。
     const SERVICE: &str = if cfg!(test) { "Daozai.Nos.test" } else { "Daozai.Nos" };
 
     pub fn save(token: &str) -> Result<(), String> {
@@ -470,17 +461,6 @@ pub mod secrets {
             }
         })
         .map_err(|error| if error == crate::secret_cache::MISSING { "没有保存令牌".to_string() } else { error })
-    }
-
-    /// 本地服务模式下令牌只是岛仔与本机服务之间的共享密钥，没有理由让用户手工生成。
-    /// 已有令牌就复用，否则生成 32 字节随机 hex 并保存，服务端和客户端从此自动对齐。
-    pub fn ensure_token() -> Result<String, String> {
-        if let Ok(existing) = load() {
-            if !existing.trim().is_empty() { return Ok(existing); }
-        }
-        let token = super::generate_token()?;
-        save(&token)?;
-        Ok(token)
     }
 
     /// 仅供界面判断「是否已保存令牌」，**不读钥匙串**。
@@ -511,11 +491,6 @@ pub mod secrets {
     }
     pub fn load() -> Result<String, String> {
         Err("当前系统不支持凭据库".into())
-    }
-    pub fn ensure_token() -> Result<String, String> {
-        let token = super::generate_token()?;
-        let _ = save(&token);
-        Ok(token)
     }
     pub fn delete() {}
 }
@@ -683,15 +658,6 @@ pub fn test_connection(agent: &ureq::Agent, base_url: &str, token: &str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn generated_token_is_64_lowercase_hex_and_unique() {
-        let first = generate_token().unwrap();
-        let second = generate_token().unwrap();
-        assert_eq!(first.len(), 64, "32 字节应为 64 个十六进制字符");
-        assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
-        assert_ne!(first, second, "两次自动生成不能得到同一个令牌");
-    }
 
     fn sample() -> &'static str {
         r##"{
@@ -954,8 +920,6 @@ mod keychain_tests {
         let token = "unit-test-token-0123456789abcdef";
         secrets::save(token).expect("保存令牌");
         assert_eq!(secrets::load().expect("读取令牌"), token, "读回同一枚令牌");
-        let ensured = secrets::ensure_token().expect("已有的令牌应被复用");
-        assert_eq!(ensured, token, "ensure_token 不应覆盖已有令牌");
         secrets::delete();
         assert!(secrets::load().is_err(), "删除后应读不到");
     }

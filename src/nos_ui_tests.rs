@@ -151,26 +151,30 @@ fn nos_event_status_helpers_and_wire_format() {
 }
 
 #[test]
-fn local_nos_server_settings_survive_a_round_trip_and_the_page_renders() {
+fn nos_legacy_management_settings_are_ignored_and_dropped_on_save() {
     use super::{ENV_LOCK, H};
+    use crate::model::{config_dir, Settings};
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
-    h.app.settings.nos_server_enabled=true;
-    h.app.settings.nos_server_auto_start=true;
-    h.app.settings.nos_server_dir="E:/dev/NOS/web".into();
-    h.app.settings.nos_server_python="E:/dev/NOS/web/venv/Scripts/python.exe".into();
-    h.app.settings.nos_server_host="127.0.0.1".into();
-    h.app.settings.nos_server_port=8123;
+    std::fs::create_dir_all(config_dir()).unwrap();
+    let path=config_dir().join("settings.txt");
+    let legacy="nos_enabled=0\nnos_base_url=https://nos.example.test\nshow_course=1\n\
+                sync_enabled=1\nsync_primary_device=desk\n\
+                nos_server_enabled=1\nnos_server_auto_start=1\nnos_server_dir=legacy/web\n\
+                nos_server_python=legacy/python\nnos_server_host=127.0.0.1\nnos_server_port=8123\n";
+    std::fs::write(&path,legacy).unwrap();
+    h.app.settings=Settings::load();
+    assert!(!h.app.settings.nos_enabled);
+    assert_eq!(h.app.settings.nos_base_url,"https://nos.example.test");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(),legacy,"加载时不应改写旧配置");
     h.app.settings.save();
-    let loaded=crate::model::Settings::load();
-    assert!(loaded.nos_server_enabled && loaded.nos_server_auto_start);
-    assert_eq!(loaded.nos_server_dir,"E:/dev/NOS/web");
-    assert_eq!(loaded.nos_server_port,8123);
-    let cfg=h.app.nos_server_config();
-    assert_eq!(cfg.base_url(),"http://127.0.0.1:8123");
-    assert_eq!(cfg.dir(),std::path::PathBuf::from("E:/dev/NOS/web"));
-    assert!(cfg.uvicorn_args().windows(2).any(|pair|pair[0]=="--port" && pair[1]=="8123"));
-    // 开启本地服务后，「课表」页签会多出整块控制区，必须仍能正常栅格化。
+    let saved=std::fs::read_to_string(&path).unwrap();
+    assert!(!saved.lines().any(|line|line.starts_with("nos_server_")));
+    let loaded=Settings::load();
+    assert_eq!(loaded.nos_base_url,"https://nos.example.test");
+    assert!(!loaded.nos_enabled && loaded.show_course && loaded.sync_enabled);
+    assert_eq!(loaded.sync_primary_device,"desk");
+    h.app.nos_token_draft=Some(String::new());
     h.app.settings_tab=15;h.app.open_settings();h.ctx.set_embed_viewports(false);
     for _ in 0..3 {
         let _=h.ctx.run(eframe::egui::RawInput::default(),|ctx|h.app.settings_ui(ctx,false));
@@ -178,15 +182,14 @@ fn local_nos_server_settings_survive_a_round_trip_and_the_page_renders() {
 }
 
 #[test]
-fn nos_remote_mode_keeps_the_manually_entered_server_address() {
+fn nos_keeps_manually_entered_remote_and_loopback_addresses() {
     use super::{ENV_LOCK, H};
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
-    h.app.settings.nos_server_enabled=false;
-    h.app.settings.nos_base_url="http://192.168.1.10:8000".into();
-    assert_eq!(h.app.nos_server_config().base_url(),format!("http://127.0.0.1:{}",crate::nos_server::DEFAULT_PORT));
-    assert_eq!(h.app.nos_config().base_url,"http://192.168.1.10:8000",
-        "关闭本地服务时岛仔只是客户端，不该改写手填的服务器地址");
+    for url in ["http://192.168.1.10:8000", "http://127.0.0.1:8123", "https://nos.example.test"] {
+        h.app.settings.nos_base_url=url.into();
+        assert_eq!(h.app.nos_config().base_url,url,"不该改写手填的服务器地址");
+    }
 }
 
 #[test]
@@ -409,9 +412,8 @@ fn nos_connection_inputs_keep_typed_text_across_frames() {
     use eframe::egui;
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
-    h.app.settings.nos_server_enabled=false;
     h.app.settings.nos_base_url.clear();
-    let _=crate::nos::secrets::delete();
+    h.app.nos_token_draft=Some(String::new());
 
     fn draw(h:&mut H,events:Vec<egui::Event>)->Vec<egui::epaint::ClippedShape> {
         h.t+=1.0/60.0;
@@ -450,6 +452,26 @@ fn nos_connection_inputs_keep_typed_text_across_frames() {
     let visible=|text:&str|shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t)if t.galley.text()==text));
     assert!(visible(url),"地址输入后下一帧仍应可见");
     assert!(visible(token),"令牌输入后下一帧仍应可见");
+    for label in ["保存令牌", "保存并测试连接", "立即刷新", "忘记令牌", "启用课表", "常驻栏显示下一节课"] {
+        assert!(visible(label),"缺少客户端选项：{label}");
+    }
+    for label in ["NOS Web 服务", "由岛仔管理本机服务", "随岛仔启动自动运行"] {
+        assert!(!visible(label),"不应显示本机服务控制：{label}");
+    }
+
+    // 空令牌跳过凭据库，只检查界面排队的命令，不执行网络请求。
+    h.app.nos_token_draft=Some(String::new());
+    let pos=label_center(&shapes,"保存并测试连接");
+    for pressed in [true,false] {
+        draw(&mut h,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{
+            pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()
+        }]);
+    }
+    let saved=crate::model::Settings::load();
+    assert!(saved.nos_enabled);
+    assert_eq!(saved.nos_base_url,url);
+    assert!(h.app.pending.contains(&crate::app::Cmd::NosTest(url.into(),String::new())));
+    assert!(h.app.pending.contains(&crate::app::Cmd::NosReconfigure));
 }
 
 /// 凭据库的说法要跟随平台：macOS 是「钥匙串」，Windows 是「凭据管理器」。

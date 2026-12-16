@@ -1,11 +1,7 @@
 //! 课表（NOS）的设置层：设置窗口里的「课表」页签。
 //!
-//! 数据层在 `nos.rs`：后台按间隔拉取服务端已展开好的事件流；本模块负责两件事：
-//! - 把 NOS Web 端当作**独立服务**控制启停（进程管理在 `nos_server.rs`）；
-//! - 配置连接信息、显示开关与今日课程一览。
-//!
-//! 令牌不落盘配置文件，只进系统凭据库（Windows 凭据管理器 / macOS 钥匙串）；启动本地服务时同一份令牌会作为
-//! `NOS_API_TOKEN` 注入 uvicorn 进程，服务端与客户端天然对齐。
+//! `nos.rs` 在后台拉取课表。这里配置连接和显示选项，并列出今日课程。
+//! 令牌只存进系统凭据库（Windows 凭据管理器 / macOS 钥匙串）。
 
 use eframe::egui::{self, RichText};
 
@@ -13,91 +9,9 @@ use crate::app::{App, Cmd};
 use crate::extras::{setting_row, settings_card, settings_label};
 
 impl App {
-    /// 设置页签「课表」：本地服务控制、连接服务器、开关模块与常驻栏显示。
     pub(crate) fn nos_settings(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         let mut pending: Vec<Cmd> = Vec::new();
-        let status = self.nos_server_status.clone();
-        let note = self.nos_server_note.clone();
-        let local_url = self.nos_server_config().base_url();
-        let log_path = crate::model::config_dir().join(crate::nos_server::LOG_FILE);
-
-        // ------------------------------------------------ 独立的 NOS Web 服务
-        settings_label(ui, "NOS Web 服务");
-        settings_card(ui, |ui| {
-            setting_row(ui, "由岛仔管理本机服务",
-                "把 NOS Web 端作为独立的 uvicorn 进程启动 / 停止；关闭时按下面的服务器地址连接一台现成的服务",
-                &mut self.settings.nos_server_enabled);
-            if !self.settings.nos_server_enabled {
-                ui.small("关闭时岛仔只是客户端，不会碰任何本机进程；适合连接已经部署在服务器上的 NOS Web。");
-                return;
-            }
-            ui.separator();
-            setting_row(ui, "随岛仔启动自动运行",
-                "岛仔启动时自动拉起服务；退出岛仔时进程由系统一并收走，不留后台残留",
-                &mut self.settings.nos_server_auto_start);
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Web 目录").size(13.0));
-                ui.add(egui::TextEdit::singleline(&mut self.settings.nos_server_dir)
-                    .desired_width(250.0)
-                    .hint_text("NOS 仓库的 web 目录，例如 E:/dev/NOS/web"));
-                if ui.button("自动探测").clicked() { pending.push(Cmd::NosServerDetect); }
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Python").size(13.0));
-                ui.add(egui::TextEdit::singleline(&mut self.settings.nos_server_python)
-                    .desired_width(340.0)
-                    .hint_text("留空自动使用 web/venv，或 PATH 上的 python"));
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("监听地址").size(13.0));
-                ui.add(egui::TextEdit::singleline(&mut self.settings.nos_server_host).desired_width(140.0));
-                ui.label(RichText::new("端口").size(13.0));
-                ui.add(egui::DragValue::new(&mut self.settings.nos_server_port).range(1..=65535).speed(1.0));
-            });
-            ui.separator();
-            let gray = egui::Color32::from_gray(150);
-            let color = match status.phase {
-                crate::nos_server::Phase::Running => egui::Color32::from_rgb(90, 190, 120),
-                crate::nos_server::Phase::External => egui::Color32::from_rgb(90, 170, 210),
-                crate::nos_server::Phase::Starting => egui::Color32::from_rgb(230, 175, 80),
-                crate::nos_server::Phase::Unhealthy => egui::Color32::from_rgb(230, 120, 110),
-                crate::nos_server::Phase::Stopped => gray,
-            };
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("● {}", status.label())).size(12.5).color(color));
-                if let Some(pid) = status.pid {
-                    ui.label(RichText::new(format!("PID {pid}")).size(11.5).color(gray));
-                }
-                ui.label(RichText::new(&status.detail).size(11.5).color(gray));
-            });
-            if let Some(note) = note.as_ref() {
-                let note_color = if note.contains("失败") || note.contains("无法") || note.contains("未就绪") || note.contains("退出") {
-                    egui::Color32::from_rgb(230,120,110)
-                } else {
-                    egui::Color32::from_rgb(90,170,120)
-                };
-                ui.label(RichText::new(note).size(11.5).color(note_color));
-            }
-            ui.horizontal(|ui| {
-                ui.add_enabled_ui(!status.healthy(), |ui| {
-                    if ui.button("启动").clicked() { pending.push(Cmd::NosServerStart); }
-                });
-                if ui.button("停止").clicked() { pending.push(Cmd::NosServerStop); }
-                if ui.button("重启").clicked() { pending.push(Cmd::NosServerRestart); }
-            });
-            ui.horizontal(|ui| {
-                if ui.button("打开 Web").clicked() { pending.push(Cmd::NosServerOpenWeb); }
-                if ui.button("查看日志").clicked() { pending.push(Cmd::NosServerOpenLog); }
-            });
-            ui.add_space(2.0);
-            ui.small("Web 目录留空时点「启动」会自动探测；令牌留空会自动生成随机令牌并保存到凭据管理器，无需手工准备。");
-            ui.small(format!("服务地址 {local_url}；点「启动」后会自动把下面的服务器地址对齐到这里。"));
-            ui.small("访问令牌既是岛仔读取课表的凭据，也会作为 NOS_API_TOKEN 注入服务进程。");
-            ui.small("默认只监听 127.0.0.1；改成 0.0.0.0 会把服务暴露到局域网，请先确认令牌与网络环境。");
-            ui.small(format!("日志：{}", log_path.display()));
-        });
 
         // ------------------------------------------------ 连接信息
         // 地址存设置文件，令牌只进凭据管理器。输入框缓冲必须留在 App 上跨帧复用，
@@ -111,7 +25,6 @@ impl App {
         // 「是否已保存」只查缓存，不读钥匙串：这一行每帧都会执行，
         // 直接读会在 macOS 上不停弹授权框（用户点「始终允许」也追不上）。
         let token_known = crate::nos::secrets::cached_state().unwrap_or(false);
-        let server_enabled = self.settings.nos_server_enabled;
 
         settings_label(ui, "连接");
         settings_card(ui, |ui| {
@@ -135,11 +48,7 @@ impl App {
             } else {
                 "令牌只存进 Windows 凭据管理器，不写入配置文件。"
             });
-            if server_enabled {
-                ui.small("本地服务模式：令牌留空时点「启动」会自动生成并保存，地址也会自动对齐；要指定令牌才点「保存令牌」。服务还没起来时「保存并测试连接」报连接失败是正常的。");
-            } else {
-                ui.small("地址填到站点根即可，例如 http://192.168.1.10:8000 。");
-            }
+            ui.small("地址填到站点根即可，例如 http://192.168.1.10:8000 。");
         });
 
         // 操作按钮：保存并测试 / 立即刷新 / 忘记令牌。
@@ -148,17 +57,15 @@ impl App {
         let token = self.nos_token_draft.clone().unwrap_or_default();
         settings_card(ui, |ui| {
             ui.horizontal(|ui| {
-                // 本地服务还没启动时，「测试连接」必然失败；给一个只落盘令牌的入口，
-                // 让「保存令牌 → 回顶部点启动」成为一条不会误报失败的路径。
                 if ui.button("保存令牌").clicked() {
                     let value = token.trim().to_string();
                     if value.is_empty() {
-                        self.say("请先在「访问令牌」里填一个长随机串");
+                        self.say("请先填写服务器的访问令牌");
                     } else {
                         match crate::nos::secrets::save(&value) {
                             Ok(()) => {
                                 self.nos_token_draft = Some(value);
-                                self.say(if cfg!(target_os = "macos") { "访问令牌已保存到 macOS 钥匙串，可以启动本地服务了" } else { "访问令牌已保存到 Windows 凭据管理器，可以启动本地服务了" });
+                                self.say(if cfg!(target_os = "macos") { "访问令牌已保存到 macOS 钥匙串" } else { "访问令牌已保存到 Windows 凭据管理器" });
                             }
                             Err(error)=>self.say(format!("保存令牌失败：{error}")),
                         }
@@ -172,17 +79,10 @@ impl App {
                     if !token.is_empty() {
                         let _ = crate::nos::secrets::save(&token);
                     }
-                    if !server_enabled {
-                        self.settings.nos_base_url = url.clone();
-                    }
+                    self.settings.nos_base_url = url.clone();
                     self.settings.nos_enabled = true;
                     self.settings.save();
-                    let target = if server_enabled {
-                        self.nos_server_config().base_url()
-                    } else {
-                        url
-                    };
-                    pending.push(Cmd::NosTest(target, token));
+                    pending.push(Cmd::NosTest(url, token));
                     pending.push(Cmd::NosReconfigure);
                 }
             });
