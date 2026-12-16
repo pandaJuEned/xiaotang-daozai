@@ -8091,6 +8091,14 @@ fn weather_chip_hides_without_data_or_when_the_page_is_hidden(){
     h.app.weather.snapshot=Some(crate::weather::Snapshot{place:"杭州".into(),position:None,auto:false,temp:9.0,feels:None,humidity:None,wind:None,code:0,day:true,high:None,low:None,sunrise:None,sunset:None,sun_times:None,days:vec![],at:chrono::Utc::now().timestamp(),..Default::default()});
     for _ in 0..60{h.frame(vec![]);}
     assert!(h.app.resident.current().x[crate::bar_layout::WEATHER].is_some(),"有快照时占位");
+    h.app.settings.show_weather=false;
+    for _ in 0..60{h.frame(vec![]);}
+    assert!(h.app.resident.current().x[crate::bar_layout::WEATHER].is_none());
+    assert!(h.app.module_on(8) && h.app.weather.snapshot.is_some(),"关闭常驻不能关闭天气页或移除实况");
+    h.app.settings.show_clock=false;
+    h.app.settings.show_weather=true;
+    for _ in 0..60{h.frame(vec![]);}
+    assert!(h.app.resident.current().x[crate::bar_layout::WEATHER].is_some(),"关闭时钟后天气仍可独立显示");
     h.app.settings.visible_pages[8]=false;
     for _ in 0..60{h.frame(vec![]);}
     assert!(h.app.resident.current().x[crate::bar_layout::WEATHER].is_none(),"天气页被隐藏后不占位");

@@ -793,10 +793,9 @@ impl eframe::App for Shell {
                 self.monitor_state=Some(snapshot);
                 self.app.monitor_last=Some(snapshot);
             }
-            // 阈值告警：Windows 走托盘气泡，macOS 走系统通知，声音跟随全局「提醒声音」开关。
+            // 监控阈值与健康及其他内置提醒共用通知方式。
             while let Some(text)=service.try_alert() {
-                #[cfg(windows)] if let Some(tray)=&self.tray{tray.notify("岛仔 · 系统监控",&text,self.app.settings.sound);}
-                #[cfg(target_os = "macos")] {let _=daozai::native_mac::notify("岛仔 · 系统监控",&text,self.app.settings.sound);}
+                self.app.alert("岛仔 · 系统监控",text,app::MONITOR_PAGE,true);
             }
         }
         // 课表：消费后台拉取结果。成功时更新快照；失败时保留上一次成功的课表，

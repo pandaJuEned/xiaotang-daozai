@@ -271,7 +271,7 @@ impl App {
             ui.separator();
             setting_number(ui, "提醒冷却", &mut self.monitor_cfg.thresholds.cooldown_secs, 0u64, 3600u64, " 秒", 30.0);
             ui.add_space(3.0);
-            ui.small("阈值设为 0 表示关闭。越限时弹出托盘气泡；同一条提醒在冷却时间内不重复。");
+            ui.small("阈值设为 0 表示关闭。越限时使用所选的提醒方式，同一条提醒在冷却时间内不重复。");
         });
         if before != format!("{:?}", self.monitor_cfg) {
             let _ = self.monitor_cfg.save();
