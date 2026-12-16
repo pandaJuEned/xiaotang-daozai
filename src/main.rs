@@ -58,7 +58,7 @@ struct Shell {
     opening_messenger:Option<(app::Unread,Instant)>,
     /// 后台线程正在唤起消息客户端。
     #[cfg(windows)]
-    tray_opening:Option<(app::Unread,std::sync::mpsc::Receiver<Result<(),OpenError>>)>,
+    tray_opening:Option<(app::Unread,std::sync::mpsc::Receiver<Result<messenger::Target,OpenError>>)>,
     #[cfg(any(windows, target_os = "macos"))]
     hidden: bool,
     /// 毛玻璃皮肤的背景亮度采样（仅毛玻璃皮肤运行）。
@@ -181,6 +181,14 @@ impl Shell {
         if clipboard_on!=self.clipboard_watch.is_some() {
             self.clipboard_watch=if clipboard_on {let ctx=ctx.clone();daozai::clipboard::watch(self.app.clipboard.clone(),move||ctx.request_repaint())}else{None};
         }
+    }
+
+    #[cfg(windows)]
+    fn confirm_messenger_open(&mut self,unread:app::Unread)->bool{
+        let foreground=self.messengers.foreground(&[unread.source]);
+        if !self.app.confirm_messenger_open(unread,foreground){return false;}
+        self.messengers.viewed_client(unread.source,unread.pid);
+        true
     }
 
     #[cfg(windows)]
@@ -776,9 +784,8 @@ impl eframe::App for Shell {
             let previous_pending=self.app.pending_messengers.clone();
             for event in self.messengers.poll_taskbar(ctx,&self.app.settings){match event{
                 TaskbarEvent::Status(client,status)=>self.app.set_messenger_status(client,status),
-                TaskbarEvent::Message(unread)=>{
-                    if self.messengers.track_unread(unread)==Err(OpenError::Exited){continue;}
-                    self.app.receive_messenger_reminder(unread);
+                TaskbarEvent::Message(unread,target)=>{
+                    if let Some(unread)=self.messengers.register_taskbar(unread,target){self.app.receive_messenger_reminder(unread);}
                 }
             }}
             if let Some(rx)=&self.incoming {
@@ -787,25 +794,32 @@ impl eframe::App for Shell {
                     daozai::system::Incoming::Revoked=>{self.app.settings.read_notifications=false;self.app.settings.save();},
                     daozai::system::Incoming::Status(s)=>self.app.listener_status=s,
                     daozai::system::Incoming::Message(a,id,b,target)=>{
-                        if target.is_some_and(|target|self.messengers.track(target)==Err(OpenError::Exited)){continue;}
-                        self.app.receive_notification_from(a,id,b,target.map(|target|target.unread));
+                        let unread=match target {
+                            Some(target)=>match self.messengers.track(target){
+                                Ok(())=>Some(target.unread),
+                                Err(OpenError::Exited)=>continue,
+                                Err(_)=>None,
+                            },
+                            None=>None,
+                        };
+                        self.app.receive_notification_from(a,id,b,unread);
                     }
                 }}
             }
-            if self.app.pending_messengers!=previous_pending || self.unread_at.ready(Duration::from_secs(1)){
+            let poll_due=self.unread_at.ready(Duration::from_secs(1));
+            if self.app.pending_messengers!=previous_pending || poll_due{
                 self.clear_exited_messengers(ctx);
             }
             if !self.app.pending_messengers.is_empty(){ctx.request_repaint_after(Duration::from_secs(1));}
-            if foreground_changed || self.app.pending_messengers!=previous_pending {
-                // 在微信 / QQ 里打开了某个账号的窗口：清掉这个账号的未读。
-                let mut sources:Vec<app::Messenger>=self.app.pending_messengers.iter().map(|u|u.source).collect();sources.dedup();
-                match self.messengers.foreground(&sources){
-                    Some((source,pid))=>{
-                        if self.app.pending_messengers.iter().any(|u|u.source==source){messenger::windows::trace(format!("岛上清除 {} 账号 {pid}（前台切换={foreground_changed}）",source.name()));}
+            let sources=messenger_foreground_sources(&self.app.pending_messengers,
+                foreground_changed || self.app.pending_messengers!=previous_pending,poll_due);
+            if !sources.is_empty(){
+                if let Some((source,pid))=self.messengers.foreground(&sources){
+                    if self.app.pending_messengers.iter().any(|u|u.viewed_by(source,pid)){
+                        messenger::windows::trace(format!("岛上清除 {} 账号 {pid}（前台切换={foreground_changed}）",source.name()));
                         self.messengers.viewed_client(source,pid);
                         self.app.viewed_client(source,pid);
                     }
-                    None=>if foreground_changed && !sources.is_empty(){messenger::windows::trace(format!("前台切换但不是消息客户端主窗口：{}；岛上未读 {:?}",messenger::windows::describe_foreground(),self.app.pending_messengers.iter().map(|u|(u.source.name(),u.pid)).collect::<Vec<_>>()));},
                 }
             }
             if self.tray_opening.as_ref().is_some_and(|(unread,_)|!self.app.pending_messengers.contains(unread)){
@@ -814,7 +828,19 @@ impl eframe::App for Shell {
             if let Some((unread,rx))=&self.tray_opening {
                 let unread=*unread;
                 match rx.try_recv(){
-                    Ok(Ok(()))=>{self.tray_opening=None;self.opening_messenger=Some((unread,Instant::now()));ctx.request_repaint_after(Duration::from_secs(4));}
+                    Ok(Ok(opened))=>{
+                        self.tray_opening=None;
+                        if opened.unread!=unread && self.messengers.replace_opened(unread,opened).is_err(){
+                            self.app.reveal_messenger_notice(unread);
+                            self.app.messenger_unavailable(OpenError::Unavailable.message(unread.source));
+                        }else{
+                            if opened.unread!=unread{self.app.receive_messenger_reminder(opened.unread);}
+                            if !self.confirm_messenger_open(opened.unread){
+                                self.opening_messenger=Some((opened.unread,Instant::now()));
+                                ctx.request_repaint_after(Duration::from_secs(4));
+                            }
+                        }
+                    }
                     Ok(Err(error))=>{
                         self.tray_opening=None;
                         if error==OpenError::Exited{self.app.discard_unread(unread);}
@@ -831,9 +857,9 @@ impl eframe::App for Shell {
                 if !self.app.pending_messengers.contains(&unread){self.opening_messenger=None;}
                 else if started.elapsed()>=Duration::from_secs(4){
                     self.opening_messenger=None;
-                    match self.messengers.foreground(&[unread.source]){
-                        Some((source,pid)) if unread.pid==0||unread.pid==pid=>{self.messengers.viewed_client(source,pid);self.app.viewed_client(source,pid);},
-                        _=>self.app.messenger_unavailable(format!("{}尚未切到前台，可点图标重试",unread.source.name())),
+                    if !self.confirm_messenger_open(unread){
+                        messenger::windows::trace(format!("唤起 {} 账号 {}：等待前台超时（{}）",unread.source.name(),unread.pid,messenger::windows::describe_foreground()));
+                        self.app.messenger_unavailable(format!("{}尚未切到前台，可点图标重试",unread.source.name()));
                     }
                 }
             }
@@ -1194,8 +1220,11 @@ impl eframe::App for Shell {
                         }
                         if self.tray_opening.is_some(){self.app.messenger_unavailable(OpenError::Busy.message(unread.source));ctx.request_repaint();continue;}
                         match self.messengers.request(unread,&self.app.settings).start(ctx.clone()){
-                            Ok(rx)=>self.tray_opening=Some((unread,rx)),
-                            Err(error)=>{self.app.messenger_unavailable(error.message(unread.source));ctx.request_repaint();}
+                            Ok(rx)=>{self.opening_messenger=None;self.tray_opening=Some((unread,rx));}
+                            Err(error)=>{
+                                if error==OpenError::Unidentified{self.app.reveal_messenger_notice(unread);}
+                                self.app.messenger_unavailable(error.message(unread.source));ctx.request_repaint();
+                            }
                         }
                     }
                 }
@@ -1459,6 +1488,39 @@ fn quota_sig_matches(known:&(bool,Vec<daozai::quota::Account>),enabled:bool,conf
         let daozai::quota::Account{id,provider,alias:_,source,slot,enabled,pinned:_}=current;
         known.id==*id && known.provider==*provider && known.source==*source && known.slot==*slot && known.enabled==*enabled
     })
+}
+
+#[cfg(windows)]
+fn messenger_foreground_sources(pending:&[app::Unread],changed:bool,poll_due:bool)->Vec<app::Messenger>{
+    let mut sources=Vec::new();
+    if changed || poll_due{
+        for unread in pending{
+            // 前台事件可能早于窗口恢复。只定期复查有明确归属的任务栏提醒。
+            if !changed && (unread.pid==0 || unread.source.adapter().capture!=messenger::Capture::Taskbar){continue;}
+            if !sources.contains(&unread.source){sources.push(unread.source);}
+        }
+    }
+    sources
+}
+
+#[cfg(all(test,windows))]
+mod messenger_foreground_tests {
+    use super::*;
+    use app::{Messenger,Unread};
+
+    #[test]
+    fn restored_taskbar_clients_get_rechecked_without_another_foreground_event(){
+        let pending=[
+            Unread{source:Messenger::Feishu,pid:21,window:42},
+            Unread::of(Messenger::DingTalk),
+            Unread{source:Messenger::Wechat,pid:22,window:43},
+            Unread{source:Messenger::Qq,pid:23,window:44},
+            Unread{source:Messenger::Feishu,pid:24,window:45},
+        ];
+        assert_eq!(messenger_foreground_sources(&pending,true,false),[Messenger::Feishu,Messenger::DingTalk,Messenger::Wechat,Messenger::Qq]);
+        assert!(messenger_foreground_sources(&pending,false,false).is_empty());
+        assert_eq!(messenger_foreground_sources(&pending,false,true),[Messenger::Feishu,Messenger::Wechat]);
+    }
 }
 
 #[cfg(test)]

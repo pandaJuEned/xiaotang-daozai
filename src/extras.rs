@@ -342,6 +342,12 @@ impl App {
         if !source.adapter().keep_unidentified{self.clear_account_notices(source,0);}
         if !self.pending_messengers.iter().any(|u|u.source==source){self.clear_messenger_notices(source);}
     }
+    /// 后台唤起请求返回时，原提醒可能已被关闭或换成了新窗口。
+    pub fn confirm_messenger_open(&mut self,unread:crate::app::Unread,foreground:Option<(crate::app::Messenger,u32)>)->bool{
+        if unread.pid==0 || foreground!=Some((unread.source,unread.pid)) || !self.pending_messengers.contains(&unread){return false;}
+        self.viewed_client(unread.source,unread.pid);
+        true
+    }
     pub fn discard_unread(&mut self,unread:crate::app::Unread){
         if !self.pending_messengers.contains(&unread){return;}
         self.pending_messengers.retain(|current|*current!=unread);
