@@ -279,7 +279,7 @@ pub fn set(settings: &mut Settings, key: &str, value: &Value) -> bool {
         "water_minutes" => set_u32(&mut settings.water_minutes, value, 1, 240),
         "serving_ml" => set_u32(&mut settings.serving_ml, value, 50, 1000),
         "water_start" => set_u32(&mut settings.water_start, value, 0, 23),
-        "water_end" => set_u32(&mut settings.water_end, value, 0, 23),
+        "water_end" => set_u32(&mut settings.water_end, value, 0, 24),
         "sit_remind" => set_bool(&mut settings.sit_remind, value),
         "sit_minutes" => set_u32(&mut settings.sit_minutes, value, 5, 240),
         "lunch_rest" => set_bool(&mut settings.lunch_rest, value),
@@ -425,6 +425,16 @@ mod tests {
             assert!(set(&mut target, key, &value), "{key} 不能 set");
             assert_eq!(get(&target, key), Some(value), "{key} 往返不一致");
         }
+    }
+
+    #[test]
+    fn health_window_accepts_midnight_end_and_keeps_delivery_local() {
+        let mut settings = Settings::default();
+        assert!(set(&mut settings, "water_end", &Value::from(24)));
+        assert_eq!(get(&settings, "water_end"), Some(Value::from(24)));
+        assert!(!set(&mut settings, "water_end", &Value::from(25)));
+        assert!(!set(&mut settings, "water_start", &Value::from(24)));
+        assert!(!KEYS.contains(&"system_notify"));
     }
 
     #[test]
