@@ -53,6 +53,7 @@ impl App {
         let detail = visible
             && self.page == MONITOR_PAGE
             && self.open
+            && !self.wireless_open
             && self.performance.tab != Tab::Overview
             && !crate::system::screen_locked();
         let (snapshot, reading) = service.try_frame(detail)?;
@@ -62,7 +63,7 @@ impl App {
 
     pub fn update_sensor_state(&mut self, ctx: &egui::Context, monitoring: bool) {
         let panel = &mut self.performance;
-        if !monitoring || !self.open || self.page != MONITOR_PAGE {
+        if !monitoring || !self.open || self.page != MONITOR_PAGE || self.wireless_open {
             panel.tab = Tab::Overview;
             panel.second_page = false;
         }

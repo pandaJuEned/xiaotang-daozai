@@ -35,15 +35,26 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=DAOZAI_BUNDLED_CPU_PROBE");
     println!("cargo:rustc-check-cfg=cfg(daozai_bundled_cpu_probe)");
+    println!("cargo:rerun-if-env-changed=DAOZAI_BUNDLED_HALO");
+    println!("cargo:rustc-check-cfg=cfg(daozai_bundled_halo)");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    if let Some(path) = env::var_os("DAOZAI_BUNDLED_CPU_PROBE") {
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    if let Some(path) = env::var_os("DAOZAI_BUNDLED_CPU_PROBE").filter(|p| !p.is_empty()) {
         let path = PathBuf::from(path);
         println!("cargo:rerun-if-changed={}", path.display());
-        fs::copy(path, out_dir.join("CpuTemperatureProbe.exe")).expect("无法内置 CPU 温度采集器");
+        let size = fs::copy(path, out_dir.join("CpuTemperatureProbe.exe")).expect("无法内置 CPU 温度采集器");
+        assert!(size > 0, "内置 CPU 温度采集器不能为空");
         println!("cargo:rustc-cfg=daozai_bundled_cpu_probe");
+    }
+    if let Some(path) = env::var_os("DAOZAI_BUNDLED_HALO").filter(|p| !p.is_empty()) {
+        let path = PathBuf::from(path);
+        assert!(path.is_absolute(), "DAOZAI_BUNDLED_HALO 需为电量组件的绝对路径");
+        println!("cargo:rerun-if-changed={}", path.display());
+        let size = fs::copy(path, out_dir.join("daozai-halo.exe")).expect("无法内置电量组件");
+        assert!(size > 0, "内置电量组件不能为空");
+        println!("cargo:rustc-cfg=daozai_bundled_halo");
     }
     let out = out_dir.join("daozai.res");
     let Some(rc) = find_rc() else {

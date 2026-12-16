@@ -449,6 +449,7 @@ fn main() {
             media: media.np.clone(),
             volume: Some((62, false)),
             bt: Vec::new(),
+            receivers: Vec::new(),
             bt_ready: true,
             screen: None,
             backdrop: None,

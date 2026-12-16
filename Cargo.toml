@@ -100,6 +100,7 @@ windows = { version = "0.58", features = [
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
+  "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes",
   "Win32_NetworkManagement_IpHelper",
   "Win32_NetworkManagement_Ndis",
   "Win32_System_Performance",
@@ -110,6 +111,7 @@ windows = { version = "0.58", features = [
   "Win32_Storage_FileSystem",
   "Win32_Storage_Packaging_Appx",
   "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Input_XboxController",
   "Win32_UI_Input_Ime", "Win32_UI_TextServices",
   "Win32_UI_Accessibility",
   "Win32_UI_HiDpi",
@@ -127,9 +129,12 @@ windows = { version = "0.58", features = [
   "UI_Notifications", "ApplicationModel",
   "Win32_System_Ole", "Win32_UI_Shell_Common", "Networking_Connectivity",
   "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Devices_HumanInterfaceDevice",
   "Win32_Devices_Properties",
   "Win32_Devices_Bluetooth",
   "Devices_Bluetooth", "Devices_Enumeration",
+  "Devices_Bluetooth_GenericAttributeProfile", "Devices_Bluetooth_Advertisement",
+  "Gaming_Input", "implement",
   "Devices_Power", "System_Power",
 ] }
 # v0.5.5 邮件：IMAP 走系统 TLS，凭据进 Windows 凭据管理器。

@@ -54,22 +54,52 @@ impl Alert {
             _=>None,
         }
     }
-    pub(crate) fn is_hud(&self)->bool {self.source==AlertSource::Internal && matches!(self.title.as_str(),"系统音量"|"大写锁定"|"键盘输入语言"|"网络连接"|"电源已连接"|"已切换电池供电"|"蓝牙设备")}
+    pub(crate) fn is_device_notice(&self)->bool {self.source==AlertSource::Internal && matches!(self.title.as_str(),"蓝牙设备"|"无线电量")}
+    pub(crate) fn is_hud(&self)->bool {self.is_device_notice() || self.source==AlertSource::Internal && matches!(self.title.as_str(),"系统音量"|"大写锁定"|"键盘输入语言"|"网络连接"|"电源已连接"|"已切换电池供电")}
 }
 fn bluetooth_notice_content(body:&str)->(&str,&str,Option<u8>){
     if let Some(name)=body.strip_suffix(" · 已断开") {return (name,"已断开",None);}
     if body=="已断开连接" {return ("蓝牙设备","已断开",None);}
+    let percent=|s:&str|s.trim_start_matches('≈').strip_suffix('%').and_then(|s|s.parse::<u8>().ok()).filter(|v|*v<=100);
     if let Some((name,level))=body.rsplit_once(" · 电量 ") {
-        if let Some(level)=level.strip_suffix('%').and_then(|s|s.parse::<u8>().ok()).filter(|v|*v<=100){
+        if let Some(level)=percent(level){
             return (name,"已连接",Some(level));
+        }
+    }
+    if let Some((message,level))=body.rsplit_once(" · ") {
+        if let Some((name,event))=message.rsplit_once(" · ") {
+            if matches!(event,"开始充电"|"已充满，可以拔掉了"|"电量即将耗尽，请尽快充电"|"电量偏低") {
+                if let Some(level)=percent(level) {return (name,event,Some(level));}
+            }
         }
     }
     (body,"已连接",None)
 }
 
 pub(crate) fn device_icon(c: &Card, kind: crate::bt::DeviceKind, x: f32, y: f32, size: f32) {
+    device_icon_tinted(c,kind,x,y,size,Color32::WHITE);
+}
+pub(crate) fn device_icon_tinted(c: &Card, kind: crate::bt::DeviceKind, x: f32, y: f32, size: f32, tint: Color32) {
+    use crate::bt::DeviceKind::*;
     let icon=match kind {
-        crate::bt::DeviceKind::Bone | crate::bt::DeviceKind::Earbuds | crate::bt::DeviceKind::Headphones=>egui::include_image!("../assets/device-icons/headphones-round-bold.svg"),
+        Headphones=>egui::include_image!("../assets/device-icons/headphones-round-bold.svg"),
+        Earbuds=>egui::include_image!("../assets/device-icons/earbuds.svg"),
+        EarbudsStem=>egui::include_image!("../assets/device-icons/earbuds-stem.svg"),
+        EarbudsStemTips=>egui::include_image!("../assets/device-icons/earbuds-stem-tips.svg"),
+        OpenEar=>egui::include_image!("../assets/device-icons/open-ear.svg"),
+        Bone=>egui::include_image!("../assets/device-icons/bone.svg"),
+        HearingAid=>egui::include_image!("../assets/device-icons/hearing-aid.svg"),
+        Mic=>egui::include_image!("../assets/device-icons/mic.svg"),
+        Trackpad=>egui::include_image!("../assets/device-icons/trackpad.svg"),
+        Pen=>egui::include_image!("../assets/device-icons/pen.svg"),
+        Presenter=>egui::include_image!("../assets/device-icons/presenter.svg"),
+        Remote=>egui::include_image!("../assets/device-icons/remote.svg"),
+        JoyCon=>egui::include_image!("../assets/device-icons/joycon.svg"),
+        Tablet=>egui::include_image!("../assets/device-icons/tablet.svg"),
+        Watch=>egui::include_image!("../assets/device-icons/watch.svg"),
+        Band=>egui::include_image!("../assets/device-icons/band.svg"),
+        Health=>egui::include_image!("../assets/device-icons/health.svg"),
+        Receiver24G=>egui::include_image!("../assets/device-icons/usb-receiver.svg"),
         crate::bt::DeviceKind::Speaker=>egui::include_image!("../assets/device-icons/speaker-bold.svg"),
         crate::bt::DeviceKind::Keyboard=>egui::include_image!("../assets/device-icons/keyboard-bold.svg"),
         crate::bt::DeviceKind::Mouse=>egui::include_image!("../assets/device-icons/mouse-bold.svg"),
@@ -82,14 +112,14 @@ pub(crate) fn device_icon(c: &Card, kind: crate::bt::DeviceKind, x: f32, y: f32,
     let pixels=(rect.width()*c.ui.ctx().pixels_per_point()).ceil() as u32;
     let icon=egui::Image::from_bytes(format!("{uri}/{pixels}.svg"),bytes);
     if let Ok(egui::load::TexturePoll::Ready { texture })=icon.fit_to_exact_size(rect.size()).load_for_size(c.ui.ctx(),rect.size()) {
-        c.painter.image(texture.id,rect,Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.0,1.0)),Color32::WHITE);
+        c.painter.image(texture.id,rect,Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.0,1.0)),tint);
     }
 }
 
 pub(crate) use crate::pet::PetState;
 
 pub(crate) fn notice_badge(c:&Card,x:f32,y:f32,a:&Alert){
-    if a.source==AlertSource::Internal && a.title=="蓝牙设备"{
+    if a.is_device_notice(){
         c.circle(x,y,11.0,if a.body.contains("已断开"){Color32::from_gray(95)}else{theme::BLUE});
         device_icon(c,a.bluetooth.map_or(crate::bt::DeviceKind::Other,|v|v.0),x-7.5,y-7.5,15.0);
     }else{notice_icon(&c.scaled(x,y,0.85),x,y,a);}
@@ -324,7 +354,7 @@ impl App {
     }
     pub(crate) fn bluetooth_alert(&mut self, device: &crate::bt::Device, connected: bool) {
         if !self.settings.bluetooth_notifications { return; }
-        if connected && matches!(device.kind,crate::bt::DeviceKind::Bone|crate::bt::DeviceKind::Earbuds|crate::bt::DeviceKind::Headphones|crate::bt::DeviceKind::Speaker) {
+        if connected && device.kind.is_audio() {
             self.alerts.retain(|a|a.title!="系统音量");
             if self.notice.as_ref().is_some_and(|a|a.title=="系统音量") {self.notice=None;}
         }
@@ -339,7 +369,7 @@ impl App {
         };
         self.enqueue_alert(a, false);
     }
-    fn enqueue_alert(&mut self, a: Alert, system: bool) {
+    pub(crate) fn enqueue_alert(&mut self, a: Alert, system: bool) {
         if let Some(kind)=a.health() {
             if !self.settings.notifications || !self.module_on(crate::app::WATER_PAGE) || self.health_pending[kind as usize]{return;}
             self.health_pending[kind as usize]=true;
@@ -360,8 +390,8 @@ impl App {
                 (Some((next,_)),Some((previous,_)))=>crate::calendar::dedupe_key(next)==crate::calendar::dedupe_key(previous),
                 _=>old.source==a.source && old.title==a.title && old.unread==a.unread && (a.is_hud() || old.body==a.body),
             };
-            if a.source!=AlertSource::Internal || a.title != "蓝牙设备" { self.alerts.retain(|old| !same_event(old)); }
-            if (a.source!=AlertSource::Internal || a.title != "蓝牙设备") && self.notice.as_ref().is_some_and(same_event) {
+            if !a.is_device_notice() { self.alerts.retain(|old| !same_event(old)); }
+            if !a.is_device_notice() && self.notice.as_ref().is_some_and(same_event) {
                 self.notice = Some(a);
                 return;
             }
@@ -561,14 +591,15 @@ impl App {
             return;
         }
         if a.is_hud(){
-            if a.title=="蓝牙设备" {
+            if a.is_device_notice() {
                 let (name,status,battery)=bluetooth_notice_content(&a.body);
-                nc.circle(26.0,24.0,14.0,if status=="已连接"{Color32::from_rgb(10,132,255)}else{Color32::from_gray(95)});
+                let badge = if status=="已连接" {Color32::from_rgb(10,132,255)} else {battery.map_or(Color32::from_gray(95),crate::bluetooth_ui::level_color)};
+                nc.circle(26.0,24.0,14.0,badge);
                 let kind=a.bluetooth.map(|(kind,_)|kind).unwrap_or(crate::bt::DeviceKind::Other);
                 device_icon(&nc,kind,17.0,15.0,18.0);
                 let right=HUD_W-14.0;
                 let name_end=if let Some(level)=battery {
-                    let pct=format!("{level}%");
+                    let pct=if a.body.ends_with(&format!("≈{level}%")){format!("≈{level}%")}else{format!("{level}%")};
                     let pct_width=nc.text_w(&pct,10.5,W::Semibold);
                     let x=right-pct_width-22.0;
                     nc.stroke(x,20.0,15.0,8.0,2.0,1.0,Color32::from_gray(175));
@@ -579,7 +610,7 @@ impl App {
                     x-8.0
                 } else {right};
                 nc.centered_text(49.0,16.0,&nc.fit(name,11.0,W::Semibold,(name_end-49.0).max(20.0)),11.0,W::Semibold,theme::WHITE,H::Left);
-                nc.centered_text(49.0,32.0,status,10.5,W::Regular,theme::GRAY,H::Left);
+                nc.centered_text(49.0,32.0,&nc.fit(status,10.5,W::Regular,(name_end-49.0).max(20.0)),10.5,W::Regular,theme::GRAY,H::Left);
                 return;
             }
             match a.title.as_str(){
@@ -822,6 +853,8 @@ mod tests {
         assert_eq!(bluetooth_notice_content("已断开连接"),("蓝牙设备","已断开",None));
         assert_eq!(bluetooth_notice_content("青龙键盘 · 已断开"),("青龙键盘","已断开",None));
         assert_eq!(bluetooth_notice_content("耳机 · 电量 101%"),("耳机 · 电量 101%","已连接",None));
+        assert_eq!(bluetooth_notice_content("AirPods · 电量偏低 · ≈10%"),("AirPods","电量偏低",Some(10)));
+        assert_eq!(bluetooth_notice_content("鼠标 · 开始充电 · 0%"),("鼠标","开始充电",Some(0)));
     }
 
     #[test]
@@ -1455,7 +1488,11 @@ impl App {
                     16=>self.life_settings(ui),
                     15=>self.nos_sync_settings(ui),
                     14=>self.monitor_history_settings(ui),
-                    13=>self.monitor_settings(ui),
+                    13=>{
+                        #[cfg(windows)]
+                        self.wireless_settings(ui);
+                        self.monitor_settings(ui);
+                    },
                     12=>self.weather_settings(ui),
                     11=>self.quota_settings(ui),
                     10=>{
@@ -1804,7 +1841,7 @@ impl App {
                         settings_card(ui,|ui|{
                             setting_row(ui,"系统状态","音量、充电、网络和键盘状态",&mut self.settings.system_hud);
                             ui.separator();
-                            setting_row(ui,"蓝牙通知","设备连接与断开提醒；关闭后停止蓝牙监听",&mut self.settings.bluetooth_notifications);
+                            setting_row(ui,"蓝牙通知","连接与断开时提醒。电量采集在「系统监控」中单独设置",&mut self.settings.bluetooth_notifications);
                             ui.separator();
                             setting_row(ui,"提醒总开关","关闭后饮水、专注、待办及聊天软件提醒都不显示",&mut self.settings.notifications);
                             // 提醒方式由系统通知和提示音两个设置共同决定。

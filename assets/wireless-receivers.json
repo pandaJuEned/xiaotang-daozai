@@ -1,0 +1,22 @@
+{
+  "id": "daozai.wireless-receivers",
+  "api_version": 2,
+  "version": "1",
+  "receivers": [
+    { "vid": "3367", "pid": "1961", "name": "Endgame Gear XM2we", "battery_protocol": "endgame-xm2we" },
+    { "vid": "03F0", "pid": "0995", "name": "HyperX Cloud II Core Wireless", "battery_protocol": "hyperx-cloud-ii-core" },
+    { "vid": "03F0", "pid": "02CC", "name": "HyperX Cloud III S Wireless", "battery_protocol": "hyperx-cloud-iii-s" },
+    { "vid": "03F0", "pid": "06BE", "name": "HyperX Cloud III S Wireless", "battery_protocol": "hyperx-cloud-iii-s" },
+    { "vid": "03F0", "pid": "08BE", "name": "HyperX Cloud Alpha 2", "battery_protocol": "hyperx-cloud-alpha-2" },
+    { "vid": "1038", "pid": "22A1", "name": "SteelSeries Arctis Nova 7", "battery_protocol": "steelseries-nova-7" },
+    { "vid": "1038", "pid": "2244", "name": "SteelSeries Arctis Nova Elite", "battery_protocol": "steelseries-nova-elite" },
+    { "vid": "373E", "pid": "001E", "name": "LAMZU Maya X 8K", "battery_protocol": "mouse-feature-83" },
+    { "vid": "3057", "pid": "1001", "name": "VAXEE 无线接收器", "battery_protocol": "vaxee-4k" },
+    { "vid": "3057", "pid": "1002", "name": "VAXEE 无线接收器", "battery_protocol": "vaxee-4k" },
+    { "vid": "3057", "pid": "2001", "name": "VAXEE 无线接收器", "battery_protocol": "vaxee-4k" },
+    { "vid": "3057", "pid": "2002", "name": "VAXEE 无线接收器", "battery_protocol": "vaxee-4k" },
+    { "vid": "5253", "pid": "1020", "name": "迈从 M7 Ultra / L7 Pro 接收器", "battery_protocol": "mchose-m7-ultra" },
+    { "vid": "2023", "pid": "F013", "name": "迈从 A5 Pro Max 1K", "battery_protocol": "mchose-a5-pro-max" },
+    { "vid": "2023", "pid": "F015", "name": "迈从 A5 Pro Max 4K", "battery_protocol": "mchose-a5-pro-max" }
+  ]
+}
