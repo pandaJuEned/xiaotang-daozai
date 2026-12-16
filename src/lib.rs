@@ -51,6 +51,8 @@ mod quota_limit;
 mod quota_ui;
 pub mod weather;
 mod weather_ui;
+mod weather_source_ui;
+mod qweather;
 pub mod nos;
 pub mod nos_life;
 mod nos_ui;

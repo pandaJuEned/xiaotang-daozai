@@ -77,6 +77,9 @@ pub(crate) struct Header {
 
 impl fmt::Debug for Header {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        if self.is_name("X-QW-Api-Key") {
+            return write!(f, "{}: ***", self.name());
+        }
         write!(f, "{}", self.line)
     }
 }
