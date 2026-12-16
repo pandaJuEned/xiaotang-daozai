@@ -27,6 +27,10 @@ pub const KEYS: &[&str] = &[
     "minimal",
     "clock_12h",
     "clock_period",
+    "clock_seconds",
+    "show_clock",
+    "resident_date",
+    "show_weather",
     "visible_pages",
     "page_order",
     "resident_order",
@@ -111,6 +115,10 @@ pub fn get(settings: &Settings, key: &str) -> Option<Value> {
         "minimal" => Value::Bool(settings.minimal),
         "clock_12h" => Value::Bool(settings.clock_12h),
         "clock_period" => Value::from(settings.clock_period),
+        "clock_seconds" => Value::Bool(settings.clock_seconds),
+        "show_clock" => Value::Bool(settings.show_clock),
+        "resident_date" => Value::String(settings.resident_date.key().into()),
+        "show_weather" => Value::Bool(settings.show_weather),
         "visible_pages" => serde_json::to_value(settings.visible_pages).ok()?,
         "page_order" => serde_json::to_value(settings.page_order).ok()?,
         "resident_order" => serde_json::to_value(&settings.resident_order).ok()?,
@@ -219,6 +227,16 @@ pub fn set(settings: &mut Settings, key: &str, value: &Value) -> bool {
         }
         "clock_12h" => set_bool(&mut settings.clock_12h, value),
         "clock_period" => set_u8(&mut settings.clock_period, value, 0, 2),
+        "clock_seconds" => set_bool(&mut settings.clock_seconds, value),
+        "show_clock" => set_bool(&mut settings.show_clock, value),
+        "resident_date" => {
+            let Some(mode) = value.as_str().and_then(crate::model::ResidentDate::parse) else {
+                return false;
+            };
+            settings.resident_date = mode;
+            true
+        }
+        "show_weather" => set_bool(&mut settings.show_weather, value),
         "visible_pages" => {
             let Some(items) = value.as_array() else { return false };
             if items.len() != 11 {
@@ -253,16 +271,8 @@ pub fn set(settings: &mut Settings, key: &str, value: &Value) -> bool {
             true
         }
         "resident_order" => {
-            let Some(items) = value.as_array() else { return false };
-            let mut next = Vec::new();
-            for item in items {
-                let Some(index) = item.as_u64().map(|number| number as usize) else {
-                    return false;
-                };
-                if index < 16 && !next.contains(&index) {
-                    next.push(index);
-                }
-            }
+            let Ok(order) = serde_json::from_value(value.clone()) else { return false };
+            let Some(next) = crate::bar_layout::normalize_order(order) else { return false };
             settings.resident_order = next;
             true
         }
@@ -435,6 +445,28 @@ mod tests {
         assert!(!set(&mut settings, "water_end", &Value::from(25)));
         assert!(!set(&mut settings, "water_start", &Value::from(24)));
         assert!(!KEYS.contains(&"system_notify"));
+    }
+
+    #[test]
+    fn resident_settings_upgrade_old_order_and_reject_bad_sync_values() {
+        let mut settings = Settings::default();
+        for (key, value) in [
+            ("clock_seconds", Value::Bool(true)),
+            ("show_clock", Value::Bool(false)),
+            ("show_weather", Value::Bool(false)),
+            ("resident_date", Value::String("lunar-only".into())),
+        ] {
+            assert!(KEYS.contains(&key));
+            assert!(set(&mut settings, key, &value));
+            assert_eq!(get(&settings, key), Some(value));
+        }
+        assert!(!set(&mut settings, "resident_date", &serde_json::json!("unknown")));
+        assert_eq!(settings.resident_date, crate::model::ResidentDate::LunarOnly);
+        assert!(set(&mut settings, "resident_order", &serde_json::json!([7,6,2,0,9,1])));
+        assert!(!set(&mut settings, "resident_order", &serde_json::json!([7,6,2,0,5,1,1])));
+        assert_eq!(settings.resident_order, [7,6,2,0,5,9,1]);
+        assert!(set(&mut settings, "resident_order", &serde_json::json!([])));
+        assert!(settings.resident_order.is_empty());
     }
 
     #[test]

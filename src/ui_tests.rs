@@ -16,6 +16,8 @@ mod sync_ui;
 mod todo_settings;
 #[path="health_reminder_ui_tests.rs"]
 mod health_reminder;
+#[path="resident_date_tests.rs"]
+mod resident_date;
 use eframe::egui::{self, Pos2, Rect, Vec2};
 use std::sync::Mutex;
 
@@ -5652,14 +5654,17 @@ fn shelf_remove_icon_stays_centered_on_hover_and_preserves_the_file(){
 
 #[test]
 fn resident_components_can_be_dragged_saved_and_reset(){
-    use crate::bar_layout::{CLOCK,BATTERY};
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    fn draw(h:&mut H,events:Vec<egui::Event>)->[Pos2;2]{
+    use crate::bar_layout::{CLOCK,BATTERY,WEATHER};
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for slot in [CLOCK,WEATHER] {
+    let mut h=H::new();
+    h.app.settings.resident_date=crate::model::ResidentDate::Lunar;
+    let draw=|h:&mut H,events:Vec<egui::Event>|-> [Pos2;2]{
         let mut points=[Pos2::ZERO;2];
         h.t+=0.02;
-        let out=h.ctx.run(egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(600.0,300.0))),time:Some(h.t),events,..Default::default()},|ctx|{egui::CentralPanel::default().show(ctx,|ui|{h.app.resident_order_settings(ui);for (index,slot) in [CLOCK,BATTERY].into_iter().enumerate(){points[index]=ui.ctx().read_response(ui.id().with(("resident-icon",slot))).unwrap().rect.center();}});});
+        let out=h.ctx.run(egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(600.0,300.0))),time:Some(h.t),events,..Default::default()},|ctx|{egui::CentralPanel::default().show(ctx,|ui|{h.app.resident_order_settings(ui);for (index,slot) in [slot,BATTERY].into_iter().enumerate(){points[index]=ui.ctx().read_response(ui.id().with(("resident-icon",slot))).unwrap().rect.center();}});});
         h.shapes=out.shapes;points
-    }
+    };
     fn point(h:&H,label:&str)->Pos2{h.shapes.iter().find_map(|s|match &s.shape{egui::Shape::Text(t) if t.galley.text()==label=>Some(t.visual_bounding_rect().center()),_=>None}).unwrap()}
     draw(&mut h,vec![]);let [from,to]=draw(&mut h,vec![]);
     let button=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
@@ -5668,11 +5673,12 @@ fn resident_components_can_be_dragged_saved_and_reset(){
     draw(&mut h,vec![egui::Event::PointerMoved(to)]);
     for _ in 0..3{draw(&mut h,vec![]);}
     draw(&mut h,vec![button(to,false)]);
-    assert_eq!(h.app.settings.resident_order.first(),Some(&CLOCK));
+    assert_eq!(h.app.settings.resident_order.first(),Some(&slot));
     assert!(h.app.settings.resident_order.contains(&BATTERY));
     h.app.settings.save();assert_eq!(crate::model::Settings::load().resident_order,h.app.settings.resident_order);
     let reset=point(&h,"恢复默认");draw(&mut h,vec![egui::Event::PointerMoved(reset),button(reset,true)]);draw(&mut h,vec![button(reset,false)]);
     assert!(h.app.settings.resident_order.is_empty());
+    }
 }
 
 #[test]
@@ -6698,7 +6704,7 @@ fn deepseek_balance_gallery(){
 #[test]
 fn deepseek_compact_amount_fits_text_and_opens_account(){
     use crate::quota::{Provider,Event};
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.quota_accounts(5);h.app.settings.pet=false;h.app.settings.resident_order=vec![1,9,2,0,6,7];
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.quota_accounts(5);h.app.settings.pet=false;h.app.settings.resident_order=vec![1,9,2,0,5,6,7];
     let id=h.app.quota.config.connect_deepseek("preview".into(),"DeepSeek".into());let mut width:Option<f32>=None;let mut amount_rect=Rect::NOTHING;
     for (amount,label) in [("4.18","¥4.1"),("12800.00","¥1.28万"),("128000.00","¥12.8万")]{
         let snapshot=crate::quota::parse(Provider::DeepSeek,&serde_json::json!({"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":amount,"topped_up_balance":amount,"granted_balance":"0.00"}]})).unwrap();h.app.quota_event(Event{id:id.clone(),result:Ok(snapshot)});
@@ -6975,7 +6981,7 @@ fn side_dock_stacks_ai_quota_and_opens_the_account(){
     let total=h.app.side_bar_len()-14.0;
     let mut y=top+(h.app.h.pos-total)/2.0;
     for item in h.app.side_items() {
-        let height=match item {crate::side_dock::SideItem::Quota(i,hh) if h.app.quota.config.accounts[i].id==wb=>{y+=hh/2.0;break;},crate::side_dock::SideItem::Quota(_,hh)=>hh,crate::side_dock::SideItem::Clock=>32.0,crate::side_dock::SideItem::Weather=>40.0,crate::side_dock::SideItem::Battery=>20.0,crate::side_dock::SideItem::Music=>18.0,crate::side_dock::SideItem::Focus|crate::side_dock::SideItem::Bell=>22.0};
+        let height=match item {crate::side_dock::SideItem::Quota(i,hh) if h.app.quota.config.accounts[i].id==wb=>{y+=hh/2.0;break;},_=>item.height(h.app.settings.clock_seconds)};
         y+=height;
     }
     let click=Pos2::new(18.0,y);
@@ -7733,6 +7739,7 @@ fn shelf_menu_last_action_fits_inside_window_and_works(){
 #[test]
 fn calendar_add_button_does_not_overlap_the_battery_ring(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for seconds in [false,true] {
     for (index,(day_number,date,period,twelve,battery,scale)) in [
         (6,"11月6日 周五",1,false,Some(76),2.0),
         (28,"11月28日 周六",1,true,Some(76),1.25),
@@ -7746,6 +7753,7 @@ fn calendar_add_button_does_not_overlap_the_battery_ring(){
     let mut h=H::new();
     h.app.settings.skin=crate::model::Skin::Cream;h.app.settings.island_shape=crate::model::IslandShape::Pill;
     h.app.settings.clock_period=period;h.app.settings.clock_12h=twelve;h.app.settings.pet=false;
+    h.app.settings.clock_seconds=seconds;
     let day=chrono::NaiveDate::from_ymd_opt(2026,11,day_number).unwrap();
     h.app.calendar.view.day=day;h.app.calendar.view.month=crate::calendar::month_start(day);h.app.calendar.view.loaded=Some(h.app.calendar.view.month);
     h.app.show_page(7);
@@ -7759,7 +7767,7 @@ fn calendar_add_button_does_not_overlap_the_battery_ring(){
         raster.update_textures(&output.textures_delta);shapes=output.shapes;
         raster.free_textures(&output.textures_delta);
     }
-    if let Some(path)=std::env::var_os("DAOZAI_CALENDAR_HEADER_PREVIEW").filter(|_|index==0) {
+    if let Some(path)=std::env::var_os("DAOZAI_CALENDAR_HEADER_PREVIEW").filter(|_|index==0&&!seconds) {
         raster.buf.fill([0.15,0.15,0.15,1.0]);raster.draw(&h.ctx.tessellate(shapes.clone(),2.0),2.0);
         let mut rgba=Vec::new();raster.to_rgba8(&mut rgba);
         let image=image::RgbaImage::from_raw((crate::app::CANVAS_W*2.0) as u32,(WIN_H*2.0) as u32,rgba).unwrap();
@@ -7777,6 +7785,7 @@ fn calendar_add_button_does_not_overlap_the_battery_ring(){
         let bounds=text.visual_bounding_rect();
         assert!(!button.expand(3.0).intersects(bounds),"新增按钮不能覆盖日期或时间：{}",text.galley.text());
         assert!(bounds.right()<h.app.content_origin(Rect::from_min_size(Pos2::ZERO,Vec2::new(WIN_W,WIN_H))).x+355.0,"日期与时间应留出右侧播放和设置按钮的位置");
+    }
     }
     }
 }

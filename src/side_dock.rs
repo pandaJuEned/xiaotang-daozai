@@ -1,13 +1,15 @@
 //! 左右停靠：岛体贴在屏幕左 / 右边缘，收起时是竖向胶囊，展开后面板从边缘滑出。
 //!
 //! 展开后的页面内容与顶部停靠完全相同（419 × 140 的横向面板），只是锚点换到侧边；
-//! 收起态换成竖排：时间（时 / 分两行）、电池、播放状态、专注倒计时、通知铃铛。
+//! 收起态换成竖排：时间（可选秒数）、日期、天气、电池、播放状态、专注倒计时、通知铃铛。
 //! AI 额度竖排：环形额度一行一个，余额类图标在上、金额在下。
 //! 吉祥物和岛上歌词是横向内容，侧边停靠时不显示。
 
 use crate::app::{App, Env, Phase, BAR_H_MIN, BAR_W_MIN, PILL_GAP, PW};
-use crate::model::{Dock, IslandShape};
+use crate::bar_layout as bar;
+use crate::model::{Dock, IslandShape, ResidentDate};
 use crate::paint::{self, Card, H};
+use crate::resident_date::ResidentDay;
 use crate::theme::{self, size, W};
 use eframe::egui::{Color32, Pos2, Rect, Vec2};
 
@@ -21,14 +23,31 @@ pub const SIDE_HALF_EXTENT: f32 = 150.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SideItem {
-    Clock, Weather, Battery, Music, Focus, Bell,
+    Clock, Date(f32), Weather, Battery, Music, Focus, Bell,
     /// AI 额度：账号下标（None 为「+N」）与高度。
     Quota(usize, f32),
 }
 
 impl SideItem {
-    fn height(self) -> f32 {
-        match self { Self::Clock => 32.0, Self::Weather => 40.0, Self::Battery => 20.0, Self::Music => 18.0, Self::Focus => 22.0, Self::Bell => 22.0, Self::Quota(_, h) => h }
+    pub(crate) fn height(self, clock_seconds: bool) -> f32 {
+        match self {
+            Self::Clock => if clock_seconds {46.0}else{32.0},
+            Self::Date(h) | Self::Quota(_,h) => h,
+            Self::Weather => 40.0, Self::Battery => 20.0, Self::Music => 18.0,
+            Self::Focus | Self::Bell => 22.0,
+        }
+    }
+
+    fn slot(self) -> usize {
+        match self {
+            Self::Clock | Self::Date(_) => bar::CLOCK,
+            Self::Weather => bar::WEATHER,
+            Self::Battery => bar::BATTERY,
+            Self::Music => bar::MUSIC,
+            Self::Focus => bar::FOCUS,
+            Self::Quota(..) => bar::QUOTA,
+            Self::Bell => bar::BELL,
+        }
     }
 }
 
@@ -38,19 +57,30 @@ impl App {
 
     /// 竖向胶囊里依次显示的内容。
     pub(crate) fn side_items(&self) -> Vec<SideItem> {
-        let mut items = vec![SideItem::Clock];
+        let mut items = Vec::new();
+        if self.settings.show_clock {items.push(SideItem::Clock);}
+        match self.settings.resident_date {
+            ResidentDate::Off => {},
+            ResidentDate::Gregorian => items.push(SideItem::Date(20.0)),
+            ResidentDate::LunarOnly | ResidentDate::Lunar => items.push(SideItem::Date(44.0)),
+        }
         if self.weather_pill().is_some() {items.push(SideItem::Weather);}
         if self.settings.show_battery && self.resident_power.0.is_some() { items.push(SideItem::Battery); }
         if self.media.is_music() { items.push(SideItem::Music); }
         if self.pomo.running { items.push(SideItem::Focus); }
         items.extend(self.quota_side_items().into_iter().map(|(index, h)| SideItem::Quota(index, h)));
+        let order=&self.settings.resident_order;
+        if bar::valid_order(order) {
+            // 稳定排序保证时间后紧跟日期，多账号额度也保留原顺序。
+            items.sort_by_key(|item|order.iter().position(|&slot|slot==item.slot()));
+        }
         if self.t < self.notification_bell_until { items.push(SideItem::Bell); }
         items
     }
 
     /// 收起时竖向胶囊的长度。
     pub(crate) fn side_bar_len(&self) -> f32 {
-        14.0 + self.side_items().iter().map(|i| i.height()).sum::<f32>()
+        14.0 + self.side_items().iter().map(|i| i.height(self.settings.clock_seconds)).sum::<f32>()
     }
 
     /// 收起态尺寸（屏幕宽 × 高）。极简模式是贴边的一小段竖线。
@@ -112,22 +142,26 @@ impl App {
     }
 
     /// 竖向胶囊的内容。`c` 的原点是胶囊左上角。
-    pub(crate) fn side_bar(&mut self, c: &Card, width: f32, height: f32, env: &Env) {
+    pub(crate) fn side_bar(&mut self, c: &Card, width: f32, height: f32, env: &Env, resident_day: Option<&ResidentDay>) {
         let items = self.side_items();
-        let total: f32 = items.iter().map(|i| i.height()).sum();
+        let total: f32 = items.iter().map(|i| i.height(self.settings.clock_seconds)).sum();
         let cx = width / 2.0;
         let fitted=c.scaled(cx,height/2.0,((SIDE_H-24.0)/(total+14.0)).min(1.0));
         let c=&fitted;
         let mut y = (height - total) / 2.0;
         for item in items {
-            let h = item.height();
+            let h = item.height(self.settings.clock_seconds);
             let mid = y + h / 2.0;
             match item {
                 SideItem::Clock => {
-                    let (hour, minute) = side_clock(&self.settings.clock_text(&env.clock));
-                    c.text(cx, mid - 1.0, &hour, 13.5, W::Bold, theme::WHITE, H::Center);
-                    c.text(cx, mid + 13.0, &minute, 13.5, W::Bold, theme::WHITE, H::Center);
+                    let text=self.settings.clock_text(&env.clock);
+                    let (hour, minute) = side_clock(&text);
+                    let top=mid-if self.settings.clock_seconds {8.0}else{1.0};
+                    c.text(cx, top, &hour, 13.5, W::Bold, theme::WHITE, H::Center);
+                    c.text(cx, top + 14.0, &minute, 13.5, W::Bold, theme::WHITE, H::Center);
+                    if self.settings.clock_seconds {c.text(cx,top+28.0,text.rsplit(':').next().unwrap_or("--"),12.0,W::Bold,theme::GRAY,H::Center);}
                 }
+                SideItem::Date(_) => if let Some(day)=resident_day {day.draw_side(c,cx,mid);},
                 SideItem::Weather => self.draw_side_weather(c,cx,mid),
                 SideItem::Battery => paint::battery(c, cx, mid, env.battery, env.charging, 0.72),
                 SideItem::Music => paint::playback_bars(c, cx, mid, self.t, self.media.playing, theme::WHITE),

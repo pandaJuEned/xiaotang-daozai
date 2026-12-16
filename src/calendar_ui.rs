@@ -332,13 +332,24 @@ impl App {
         let day=self.calendar.view.day;
         let weekday=["星期一","星期二","星期三","星期四","星期五","星期六","星期日"][day.weekday().num_days_from_monday() as usize];
         c.text(40.0,42.0,weekday,9.0,W::Regular,accent,H::Left);
-        c.text(40.0,61.0,&format!("{}月{}日",day.month(),day.day()),14.0,W::Semibold,theme::WHITE,H::Left);
+        c.text(40.0,59.0,&format!("{}月{}日",day.month(),day.day()),14.0,W::Semibold,theme::WHITE,H::Left);
+        if let Some(lunar)=crate::lunar_calendar::for_date(day) {
+            let label=format!("农历{}",lunar.label);
+            c.centered_text(40.0,70.0,&label,8.5,W::Regular,Color32::from_rgb(168,168,178),H::Left);
+            if let Some(term)=lunar.solar_term {
+                let x=45.0+c.text_w(&label,8.5,W::Regular);
+                let width=c.text_w(term,7.6,W::Semibold)+10.0;
+                c.fill(x,64.5,width,11.0,5.5,Color32::from_rgb(27,45,63));
+                c.centered_text(x+width/2.0,70.0,term,7.6,W::Semibold,theme::WHITE,H::Center);
+            }
+        }
+        let month_y=84.0;
         let month=self.calendar.view.month;
-        c.centered_text(45.0,80.0,"‹",14.0,W::Regular,muted,H::Center);
-        c.centered_text(87.0,80.0,&format!("{}年{}月",month.year(),month.month()),9.5,W::Regular,theme::GRAY,H::Center);
-        c.centered_text(129.0,80.0,"›",14.0,W::Regular,muted,H::Center);
+        c.centered_text(45.0,month_y,"‹",14.0,W::Regular,muted,H::Center);
+        c.centered_text(87.0,month_y,&format!("{}年{}月",month.year(),month.month()),9.5,W::Regular,theme::GRAY,H::Center);
+        c.centered_text(129.0,month_y,"›",14.0,W::Regular,muted,H::Center);
         for (x,next) in [(38.0,false),(122.0,true)] {
-            if c.hit(x,72.0,14.0,16.0,("calendar-month",next)).clicked(){
+            if c.hit(x,month_y-8.0,14.0,16.0,("calendar-month",next)).clicked(){
                 let date=if next{month.checked_add_months(chrono::Months::new(1))}else{month.checked_sub_months(chrono::Months::new(1))};
                 if let Some(date)=date{self.select_calendar_day(date);}
             }
